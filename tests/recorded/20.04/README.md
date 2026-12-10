@@ -1,7 +1,7 @@
 # Replies recorded from board 1, firmware 20.04
 
 Recorded 2026-12-09 from board 1 (`dsp-preamp.local`) with `curl`, read only. The state's
-`fr` is `20.04`, `fb` `Dec  9 2026 08:29:58` (build `f67f1085`, firmware commit `231e0af`).
+`fr` is `20.04`, `fb` `Dec  9 2026 08:29:58`.
 
 | File | Request | Notes |
 |---|---|---|
