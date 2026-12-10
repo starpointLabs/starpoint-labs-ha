@@ -1,31 +1,42 @@
-"""One update coordinator per device: the cheap status every few seconds, the full state only when it changed."""
+"""One update coordinator per device.
+
+With push (a device that offers waiting for a change, ``device.WaitingDevice``): one task per entry waits on the
+device, and each answer is shown at once; the regular poll is off while a wait is out. Without it, or whenever
+waiting is not possible: the cheap status every few seconds, as before. In both, the full state is read only
+when the revision changed, and at once after a command.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN, SCAN_INTERVAL, SETTLE_DELAY, SETTLE_TRIES
+from .const import DOMAIN, PUSH_MARGIN, PUSH_NO_ROOM, PUSH_RETRY, SCAN_INTERVAL, SETTLE_DELAY, SETTLE_TRIES
 from .device import (
     Command,
     Device,
     DeviceBadReplyError,
     DeviceBusyError,
     DeviceError,
+    DeviceNoPushError,
     DeviceOfflineError,
     DeviceReading,
     DeviceRefusedError,
     DeviceUnsupportedError,
+    WaitEnd,
+    WaitingDevice,
 )
 from .functions import FUNCTIONS, convert
 
@@ -62,7 +73,7 @@ class DeviceData:
 
 
 class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
-    """Keeps one device's data."""
+    """Keeps one device's data: waited on when the device offers it, else polled."""
 
     config_entry: ConfigEntry
 
@@ -78,6 +89,14 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self.device = device
         self.model = model
         self.state_reads = 0  # how many times the full state was read (diagnostics)
+        # Push
+        self.waiting = False  # a wait is out or its answer is being taken in: the regular poll is off
+        self.wait_ends: Counter[str] = Counter()  # how each wait ended (diagnostics)
+        self._no_push = False  # the device has no waiting (404): not asked again until it was away, or a reload
+        self._force_state = False  # the device was away: the next read takes the full state too
+        self._reading = asyncio.Lock()  # a command's read, or a wait's: one at a time, so one change is read once
+        self._waiter: asyncio.Task[None] | None = None
+        self._wake = asyncio.Event()  # the data changed: the waiting task looks again whether it can wait
 
     @property
     def shown_name(self) -> str:
@@ -88,14 +107,24 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
     def _names(self) -> dict[str, str]:
         return {"name": self.shown_name}
 
-    async def _read(self, prev: DeviceData | None, force_state: bool = False) -> DeviceData:
-        status = await self.device.read_status()
-        if force_state or prev is None or status.revision != prev.state.revision:
+    async def _with_state(self, prev: DeviceData | None, status: DeviceReading, force_state: bool) -> DeviceData:
+        """The status with the state it belongs to: read again when the revision is not the last one seen."""
+        if force_state or self._force_state or prev is None or status.revision != prev.state.revision:
             state = await self.device.read_state()
             self.state_reads += 1
+            self._force_state = False
         else:
             state = prev.state
         return DeviceData.of(state, status)
+
+    async def _read(self, prev: DeviceData | None, force_state: bool = False) -> DeviceData:
+        return await self._with_state(prev, await self.device.read_status(), force_state)
+
+    def _was_away(self) -> None:
+        """The device went away (or said it restarts): it may come back with other firmware, so its state is read
+        again, and whether it offers waiting is asked again."""
+        self._force_state = True
+        self._no_push = False
 
     async def _async_update_data(self) -> DeviceData:
         try:
@@ -105,10 +134,12 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 translation_domain=DOMAIN, translation_key="unsupported", translation_placeholders={"model": err.model}
             ) from err
         except DeviceOfflineError as err:
+            self._was_away()
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="offline", translation_placeholders=self._names
             ) from err
         except DeviceBusyError as err:
+            self._was_away()
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="busy", translation_placeholders=self._names
             ) from err
@@ -123,8 +154,18 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         """Send a command, then read the state again so entities show what the device has, not what was asked.
 
         ``settled`` is for commands the device's main loop carries out a moment later (standby, shutdown): the
-        state is read again, a few times, until it holds.
+        state is read again, a few times, until it holds. A wait answered for the same change meanwhile finds
+        the state already read (``_reading``), and reads it no second time.
         """
+        async with self._reading:
+            data = await self._command(command, settled)
+        if data is None:
+            # The command went through; the next poll or wait shows the result (or the device going away).
+            await self.async_request_refresh()
+            return
+        self.async_set_updated_data(data)
+
+    async def _command(self, command: Command, settled: Callable[[DeviceData], bool] | None) -> DeviceData | None:
         try:
             await self.device.send(command)
         except DeviceRefusedError as err:
@@ -159,10 +200,130 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 await asyncio.sleep(SETTLE_DELAY)
                 data = await self._read(data)
         except DeviceError:
-            # The command went through; the regular poll shows the result (or the device going away).
-            await self.async_request_refresh()
+            return None
+        return data
+
+    # ------------------------------------------------------------------------------------------------ push
+    @property
+    def push_offered(self) -> bool:
+        """The device can be waited on: its protocol has waiting, its last state gave the longest hold and its
+        status a tag, and it has not answered that it has no waiting."""
+        data = self.data
+        return (
+            isinstance(self.device, WaitingDevice)
+            and not self._no_push
+            and data is not None
+            and data.state.hold is not None
+            and data.status.token is not None
+        )
+
+    @callback
+    def async_start_push(self) -> None:
+        """At set-up: the entry's waiting task. It ends, and closes its connection, when the entry is unloaded
+        or reloaded (``async_shutdown``) and when Home Assistant stops."""
+        if not isinstance(self.device, WaitingDevice) or self._waiter is not None:
             return
-        self.async_set_updated_data(data)
+        entry = self.config_entry
+        entry.async_on_unload(self.async_add_listener(self._wake.set))
+        entry.async_on_unload(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_stop))
+        # A task of its own, not one of Home Assistant's background tasks: it never ends by itself, and those are
+        # awaited by "wait for everything to settle". It is ended here, on unload and at the stop event.
+        self._waiter = asyncio.get_running_loop().create_task(
+            self._wait_loop(), name=f"{DOMAIN} {self.device.host} wait"
+        )
+
+    async def _on_stop(self, _event: Event) -> None:
+        await self.async_stop_push()
+
+    async def async_stop_push(self) -> None:
+        """End the waiting task: cancelling it closes its connection to the device."""
+        task, self._waiter = self._waiter, None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def async_shutdown(self) -> None:
+        await self.async_stop_push()
+        await super().async_shutdown()
+
+    def _poll(self) -> None:
+        """Waiting is not possible now: the regular poll runs."""
+        self.waiting = False
+        if self.update_interval != SCAN_INTERVAL:
+            self.update_interval = SCAN_INTERVAL
+            if not self._shutdown_requested:
+                self._schedule_refresh()
+
+    def _no_poll(self) -> None:
+        """A wait is out: the regular poll stops (the wait's answer, at the latest after the device's longest
+        hold, keeps the data current and shows a device that went away)."""
+        self.waiting = True
+        self.update_interval = None
+        self._async_unsub_refresh()
+
+    async def _wait_loop(self) -> None:
+        delay = 0.0
+        while True:
+            if delay:
+                self._poll()
+                await asyncio.sleep(delay)
+                delay = 0.0
+            if not (self.last_update_success and self.push_offered):
+                self._poll()
+                self._wake.clear()
+                await self._wake.wait()  # the next refresh that changes something
+                continue
+            delay = await self._wait_once()
+
+    async def _wait_once(self) -> float:
+        """One wait and what follows it. Returns 0 to wait again at once, else how many seconds to poll first."""
+        data = self.data
+        assert data.state.hold is not None and data.status.token is not None
+        self._no_poll()
+        try:
+            change = await self.device.wait_for_change(data.status.token, data.state.hold + PUSH_MARGIN)
+        except DeviceNoPushError:
+            self.wait_ends["no_push"] += 1
+            self._no_push = True  # polled from now on, until the device was away or the entry is reloaded
+            return 0.0
+        except DeviceBusyError:  # 503 (not started) or 500 (no memory)
+            self.wait_ends["busy"] += 1
+            return PUSH_RETRY
+        except DeviceOfflineError as err:  # the connection ended or timed out with no answer
+            self.wait_ends["lost"] += 1
+            _LOGGER.debug("%s: the wait ended with no answer: %s", self.device.host, err)
+            self._poll()
+            await self.async_request_refresh()  # the poll decides whether the device is there
+            return PUSH_RETRY
+        except DeviceError as err:  # a reply that is not a wait's
+            self.wait_ends["bad_reply"] += 1
+            _LOGGER.debug("%s: the wait's reply could not be read: %s", self.device.host, err)
+            return PUSH_RETRY
+        self.wait_ends[change.end.name.lower()] += 1
+        if change.end is WaitEnd.NO_ROOM:
+            return PUSH_NO_ROOM
+        if change.end is WaitEnd.RESTARTING:
+            # The connection is closed; the device is away for a few seconds. The poll shows it going and coming
+            # back; then waiting starts again from the new state.
+            self._was_away()
+            return PUSH_RETRY
+        try:
+            async with self._reading:
+                new = await self._with_state(self.data, change.status, force_state=False)
+        except DeviceUnsupportedError:
+            self._poll()
+            await self.async_request_refresh()  # the poll shows it (and its notice)
+            return PUSH_RETRY
+        except DeviceError as err:
+            self.wait_ends["state_failed"] += 1
+            _LOGGER.debug("%s: the state after a wait could not be read: %s", self.device.host, err)
+            self._poll()
+            await self.async_request_refresh()
+            return PUSH_RETRY
+        if not self._shutdown_requested and (new != self.data or not self.last_update_success):
+            self.async_set_updated_data(new)
+        return 0.0
 
 
 @dataclass(frozen=True)

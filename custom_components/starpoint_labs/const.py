@@ -15,8 +15,18 @@ DEFAULT_PORT: Final = 80
 # The form's suggestion: the DSP Preamp's mDNS host name, the one product so far.
 DEFAULT_HOST: Final = "dsp-preamp.local"
 
-# One cheap status request every few seconds; the full state only when the status's revision changed.
+# Without push: one cheap status request every few seconds; the full state only when the status's revision changed.
 SCAN_INTERVAL: Final = timedelta(seconds=3)
+
+# Push (a device that holds a request until it changes): a wait's own time limit is the device's longest hold plus
+# this, so the device's "nothing changed" answer always comes first and a dead connection shows soon after.
+PUSH_MARGIN: Final = 10.0  # s
+# After a wait ended other than with an answer (the device busy, a reply not understood, the connection lost or
+# timed out, the device restarting), the device is polled for this long before the integration waits again.
+PUSH_RETRY: Final = 10.0  # s
+# The device held as many waits as it can for other clients ("no room"): polled for this long, then asked again.
+# Longer than the device's 25 s hold, so a place held by another client has been answered at least once by then.
+PUSH_NO_ROOM: Final = 30.0  # s
 
 # After a standby or shutdown command the device's main loop carries the request out a moment later: the state
 # is read again this often until it shows the change.

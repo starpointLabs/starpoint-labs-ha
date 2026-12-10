@@ -18,6 +18,7 @@ import contextlib
 import copy
 import json
 import math
+import random
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -87,10 +88,24 @@ class FakePreamp:
         self.state: dict[str, Any] = base
         # Firmware 20.08 on: "w" (the status's tag) in the state and the status, "ws" in the state
         self.push = "ws" in base
-        self.hold_s = int(base.get("ws", 25))
+        self.hold_s: float = base.get("ws", 25)  # the longest hold, s ("ws"); tests make it short
         self.start_id = "5e1f0a03"  # the first part of the tag; a new one at each restart (come_back)
         self._tag_seq = 0
         self._tag_status: str | None = None
+        # /dsp/wait (20.08 on, with push): every ending can be made
+        self.max_held = 2  # the preamp holds two waits in all, for every client
+        self.others_held = 0  # held by other clients: a wait beyond max_held is answered at once, "wa":3
+        self.wait_error: int | None = None  # 500 or 503 for /dsp/wait only
+        self.wait_bad_reply = False  # /dsp/wait answers 200 with JSON that is not a wait's reply
+        self.wait_missing = False  # /dsp/wait answers 404, as firmware 20.07 and older (whatever the state says)
+        self.wait_hangs = False  # a held wait is never answered: the client's own time limit ends it
+        self.restarting = False  # held waits (and new ones) are answered "wa":4, Connection: close, no close sent
+        self.held = 0  # waits held now
+        self.max_held_seen = 0
+        self.wait_answers: list[int] = []  # every "wa" sent, in order
+        self.waits_closed_by_client = 0  # a held wait whose connection the client closed before an answer
+        self.closed_after_end = 0  # connections the client closed itself after a "wa":4
+        self._closing = False  # go_away(): held waits end with no reply
         poll = poll if poll is not None else load_recorded("poll_9.json", firmware)
         self.spdif_locked: int = int(poll.get("k", 0))
         self.spdif_text: str = str(poll.get("s", "No signal"))
@@ -309,6 +324,8 @@ class FakePreamp:
     async def _handle(self, request: web.Request) -> web.StreamResponse:
         path = request.path  # percent-decoded once, as AsyncWebServerRequest::url()
         self.requests.append(path)
+        if self.push and not self.wait_missing and (path == "/dsp/wait" or path.startswith("/dsp/wait/")):
+            return await self._wait(request)
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
         try:
@@ -356,13 +373,112 @@ class FakePreamp:
             return reply(200, {"r": self.state["r"]})
         return reply(404, {"err": "not found"})
 
+    # ------------------------------------------------------------------ push: /dsp/wait/<tag>
+    def _wait_reply(self, wa: int) -> web.Response:
+        self.wait_answers.append(wa)
+        body = {**self.poll_json(9), "wa": wa}
+        return web.Response(
+            text=json.dumps(body, separators=(",", ":")),
+            content_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @staticmethod
+    def _gone(request: web.Request) -> bool:
+        return request.transport is None or request.transport.is_closing()
+
+    async def _end(self, request: web.Request) -> web.StreamResponse:
+        """``"wa":4``: the preamp is about to restart. Sent with ``Connection: close``, and then the preamp sends no
+        close of its own: the connection stays until the client closes it (counted) or the fake stops."""
+        self.wait_answers.append(4)
+        body = json.dumps({**self.poll_json(9), "wa": 4}, separators=(",", ":")).encode()
+        head = (
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        ).encode()
+        assert request.transport is not None
+        request.transport.write(head + body)
+        while not self._gone(request):
+            if self._release.is_set() or self._closing:
+                break
+            await asyncio.sleep(0.005)
+        else:
+            self.closed_after_end += 1
+        if request.transport is not None:
+            request.transport.abort()
+        raise ConnectionResetError("fake preamp: restarting")
+
+    async def _wait(self, request: web.Request) -> web.StreamResponse:
+        """As the preamp: at once when the tag is not the present one, else held until the status changes or
+        ``hold_s`` passes. 503 when the core has not started; nothing is held then."""
+        if self.mode == HANG:
+            await self._release.wait()
+            raise ConnectionResetError("fake preamp: stopped while hanging")
+        if self.mode == DROP:
+            if request.transport is not None:
+                request.transport.abort()
+            raise ConnectionResetError("fake preamp: connection dropped")
+        if self.mode == CORE_NOT_STARTED or self.wait_error == 503:
+            return web.json_response({"err": "core not started"}, status=503)
+        if self.wait_error == 500:
+            return web.json_response({"err": "no memory"}, status=500)
+        if self.wait_bad_reply:
+            return web.json_response({"r": self.state["r"], "hello": "world"})
+        if self.restarting:
+            return await self._end(request)
+        raw = request.raw_path.split("?", 1)[0].split("#", 1)[0]  # the raw path, not decoded, as the preamp reads it
+        sent = raw[len("/dsp/wait/") :] if raw.startswith("/dsp/wait/") else ""
+        tag = self.tag()
+        if sent != tag:
+            return self._wait_reply(0)
+        if self.held + self.others_held >= self.max_held:
+            return self._wait_reply(3)
+        self.held += 1
+        self.max_held_seen = max(self.max_held_seen, self.held)
+        loop = asyncio.get_running_loop()
+        due = loop.time() + self.hold_s
+        try:
+            while True:
+                await asyncio.sleep(0.005)
+                if self._gone(request):
+                    self.waits_closed_by_client += 1
+                    raise ConnectionResetError("fake preamp: the client closed a held wait")
+                if self._closing or self._release.is_set():
+                    if request.transport is not None:
+                        request.transport.abort()
+                    raise ConnectionResetError("fake preamp: gone while a wait was held")
+                if self.restarting:
+                    return await self._end(request)
+                if self.wait_hangs:
+                    continue
+                if self.tag() != tag:
+                    return self._wait_reply(1)
+                if loop.time() >= due:
+                    return self._wait_reply(2)
+        finally:
+            self.held -= 1
+
+    async def restart(self, down: float = 0.2) -> None:
+        """A planned restart: held waits answered "wa":4, then nothing answers for ``down`` s, then the preamp is
+        back with a new start (a new tag, a new revision)."""
+        self.restarting = True
+        for _ in range(400):
+            if self.held == 0:
+                break
+            await asyncio.sleep(0.005)
+        await self.go_away()
+        self.restarting = False
+        await asyncio.sleep(down)
+        self.state["r"] = random.getrandbits(32)
+        await self.come_back()
+
     def make_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/{tail:.*}", self._handle)
         return app
 
     async def start(self, host: str = "127.0.0.1", port: int = 0) -> None:
-        self._runner = web.AppRunner(self.make_app(), handle_signals=False, access_log=None)
+        self._runner = web.AppRunner(self.make_app(), handle_signals=False, access_log=None, shutdown_timeout=1.0)
         await self._runner.setup()
         await self._listen(host, port)
 
@@ -378,13 +494,22 @@ class FakePreamp:
     async def go_away(self) -> None:
         """The preamp restarts or is powered off: open connections close, new ones are refused."""
         if self._runner is not None:
+            self._closing = True
+            for _ in range(400):  # held waits end, with no reply
+                if self.held == 0:
+                    break
+                await asyncio.sleep(0.005)
             await self._runner.cleanup()
             self._runner = None
             self._site = None
+            self._closing = False
 
     async def come_back(self) -> None:
-        """Answer again on the same port."""
+        """Answer again on the same port, after a new start: the status's tag starts again with a new first part."""
         if self._runner is None:
+            self.start_id = f"{random.getrandbits(32) | 1:08x}"
+            self._tag_seq = 0
+            self._tag_status = None
             await self.start(self.host, self.port)
 
     async def stop(self) -> None:

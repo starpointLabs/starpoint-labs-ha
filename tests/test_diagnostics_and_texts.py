@@ -27,7 +27,8 @@ async def test_diagnostics(hass: HomeAssistant, entry: MockConfigEntry, fake: Fa
     assert diag["last_state"]["id"] == "**REDACTED**"
     assert diag["last_state"]["fr"] == "20.04"
     assert diag["last_status"]["s"] == "No signal"
-    assert diag["polling"]["interval_s"] == 3.0
+    assert diag["updates"]["interval_s"] == 3.0
+    assert diag["updates"]["by"] == "polling" and diag["updates"]["push_offered"] is False  # 20.04: no push
     text = json.dumps(diag)
     assert "020000A1B2C3" not in text and "020000a1b2c3" not in text
     assert fake.host not in text
@@ -68,7 +69,7 @@ def test_manifest() -> None:
     assert manifest["name"] == "Starpoint Labs"
     assert manifest["version"] == "0.2.0"
     assert manifest["config_flow"] is True
-    assert manifest["iot_class"] == "local_polling"
+    assert manifest["iot_class"] == "local_push"  # waits on the device; polls only as the fallback
     assert manifest["documentation"] == REPO
     assert manifest["issue_tracker"] == f"{REPO}/issues"
     assert manifest["codeowners"] == ["@starpointLabs"]

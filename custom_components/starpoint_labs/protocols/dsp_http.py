@@ -9,8 +9,12 @@ are the DSP Preamp's; another model on dsp-http gives its own keys for the funct
   makes the firmware read no meters and take nothing from an open web page.
 - state: ``GET /dsp/state``, the full state (about 3.5 to 7 KB). Asked for only when ``r`` changed.
 - commands: ``GET /dsp/set/<key>:<value>[,<key>:<value>...]``.
+- push (firmware 20.08 on, when the state has ``ws``): ``GET /dsp/wait/<tag>``, held by the device until its
+  status's tag ``w`` is no longer the one sent, or ``ws`` seconds pass (docs/interface.md, section 9).
 
-The device answers one request at a time; so does this module, per device.
+The device answers one request at a time, except a held one; so does this module, per device: the requests above
+one after another, and beside them at most one wait, on a connection of its own that this module closes after
+the answer.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 
@@ -28,11 +33,14 @@ from ..device import (
     Command,
     DeviceBadReplyError,
     DeviceBusyError,
+    DeviceChange,
     DeviceIdentity,
+    DeviceNoPushError,
     DeviceOfflineError,
     DeviceReading,
     DeviceRefusedError,
     DeviceUnsupportedError,
+    WaitEnd,
 )
 from ..functions import check_function_ids
 
@@ -146,29 +154,33 @@ class _Http:
         """Headers for a password. None today."""
         return {}
 
-    async def _get(self, path: str) -> dict[str, Any]:
+    async def _fetch(self, path: str, limits: aiohttp.ClientTimeout, close: bool = False) -> tuple[int, str]:
+        """One GET: its status and text. ``close``: on a connection that is closed after the answer."""
         url = self.base_url + path
+        headers = {**self._auth(), **({"Connection": "close"} if close else {})}
+        for attempt in (1, 2):
+            try:
+                async with self._session.get(url, timeout=limits, headers=headers) as resp:
+                    return resp.status, await resp.text(errors="replace")
+            except TimeoutError as err:
+                raise DeviceOfflineError(f"{self.host}: no answer within {limits.total:g} s") from err
+            except aiohttp.ClientConnectorError as err:  # a new connection failed: nobody there
+                raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
+            except (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError) as err:
+                # The device's server closes an idle kept-alive connection when it needs the socket for
+                # another client: the pooled connection was stale. Once more on a new one. Every command
+                # sets an absolute value, and a wait changes nothing, so a repeat is harmless.
+                if attempt == 2:
+                    raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
+            except aiohttp.ClientError as err:
+                raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
+            except OSError as err:
+                raise DeviceOfflineError(f"{self.host}: {err}") from err
+        raise AssertionError("unreachable")
+
+    async def _get(self, path: str) -> dict[str, Any]:
         async with self._lock:
-            for attempt in (1, 2):
-                try:
-                    async with self._session.get(url, timeout=self._timeout, headers=self._auth()) as resp:
-                        status = resp.status
-                        text = await resp.text(errors="replace")
-                    break
-                except TimeoutError as err:
-                    raise DeviceOfflineError(f"{self.host}: no answer within {self._timeout.total:g} s") from err
-                except aiohttp.ClientConnectorError as err:  # a new connection failed: nobody there
-                    raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
-                except (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError) as err:
-                    # The device's server closes an idle kept-alive connection when it needs the socket for
-                    # another client: the pooled connection was stale. Once more on a new one. Every command
-                    # sets an absolute value, so a repeat is harmless.
-                    if attempt == 2:
-                        raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
-                except aiohttp.ClientError as err:
-                    raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
-                except OSError as err:
-                    raise DeviceOfflineError(f"{self.host}: {err}") from err
+            status, text = await self._fetch(path, self._timeout)
         body = self._parse(text)
         if status == 200:
             if body is None:
@@ -189,6 +201,20 @@ class _Http:
         except ValueError:
             return None
         return body if isinstance(body, dict) else None
+
+
+def _token(raw: Mapping[str, Any]) -> str | None:
+    """The status's tag ``w`` (firmware 20.08 on): opaque, compared whole."""
+    w = raw.get("w")
+    return w if isinstance(w, str) and w else None
+
+
+def _hold(raw: Mapping[str, Any]) -> float | None:
+    """``ws``: the longest time the device holds a wait, in seconds. None: no waiting (firmware 20.07 and older)."""
+    ws = raw.get("ws")
+    if isinstance(ws, bool) or not isinstance(ws, (int, float)) or not 0 < ws <= 3600:
+        return None
+    return float(ws)
 
 
 def _api(raw: Mapping[str, Any], host: str) -> int | None:
@@ -234,7 +260,7 @@ class DspHttpDevice(_Http):
             revision = int(raw["r"])
         except (KeyError, TypeError, ValueError) as err:
             raise DeviceBadReplyError(f"{self.host}: the reply has no revision ({err})") from err
-        return DeviceReading(revision=revision, values=values, options=options, raw=raw)
+        return DeviceReading(revision=revision, values=values, options=options, token=_token(raw), raw=raw)
 
     async def read_status(self) -> DeviceReading:
         """The cheap request: ``/dsp/poll/9``."""
@@ -262,6 +288,8 @@ class DspHttpDevice(_Http):
             model=model,
             product=_product(raw),
             api=api,
+            token=reading.token,
+            hold=_hold(raw) if reading.token is not None else None,
             raw=raw,
         )
 
@@ -294,6 +322,30 @@ class DspHttpDevice(_Http):
             return int(raw["r"])
         except (KeyError, TypeError, ValueError) as err:
             raise DeviceBadReplyError(f"{self.host}: the command's reply lacks {err}") from err
+
+    async def wait_for_change(self, token: str, limit: float) -> DeviceChange:
+        """``/dsp/wait/<tag>``: beside the other requests (not one after them), on a connection closed after the
+        answer (``Connection: close``), so no waiting connection outlives its wait: after ``wa`` 4 the device
+        restarts without closing it, and a cancelled wait closes it too."""
+        path = "/dsp/wait/" + quote(token, safe="-._~")
+        status, text = await self._fetch(path, aiohttp.ClientTimeout(total=limit), close=True)
+        body = self._parse(text)
+        if status == 404:
+            raise DeviceNoPushError(f"{self.host}: no /dsp/wait (firmware before 20.08)")
+        if status in (500, 503):  # no memory for the reply; the core has not started
+            err = body.get("err") if body is not None else None
+            raise DeviceBusyError(f"{self.host}: busy ({status} {err or ''})".rstrip())
+        if status != 200 or body is None:
+            raise DeviceBadReplyError(f"{self.host}{path}: HTTP {status}")
+        wa = body.get("wa")
+        reading = self._reading(body, status=True)
+        if isinstance(wa, bool) or wa not in tuple(WaitEnd) or reading.token is None:
+            raise DeviceBadReplyError(f"{self.host}: the wait's reply has no tag or no ending ({wa!r})")
+        end = WaitEnd(wa)
+        if end is WaitEnd.NOW and reading.token == token:
+            # The device did not take the tag as sent: every wait would end at once.
+            raise DeviceBadReplyError(f"{self.host}: the device does not recognise its own tag {token!r}")
+        return DeviceChange(status=reading, end=end)
 
 
 class DspHttp:

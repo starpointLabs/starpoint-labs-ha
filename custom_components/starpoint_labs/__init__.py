@@ -38,10 +38,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: StarpointConfigEntry) ->
     entry.async_on_unload(coordinator.async_add_listener(_device_follower(hass, entry, coordinator)))
 
     await hass.config_entries.async_forward_entry_setups(entry, list(entry.runtime_data.entities))
+    coordinator.async_start_push()  # waits on the device when it offers it; else the poll goes on
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: StarpointConfigEntry) -> bool:
+    # First the waiting connection: a wait left open keeps one of the device's places for waits until it times out
+    await entry.runtime_data.coordinator.async_stop_push()
     return await hass.config_entries.async_unload_platforms(entry, list(entry.runtime_data.entities))
 
 

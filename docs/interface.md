@@ -210,7 +210,7 @@ Built:
    and the interface version, on `_starpoint-labs._tcp` and `_http._tcp` (section 4).
 4. **`model`, `product`, `api`** in the state (20.06).
 5. **The real status lines for the service lock**, 403 and 429 (20.06).
-6. **Push** (20.08): the held request of section 9.
+6. **Push** (20.08): the held request of section 9, which the integration waits on from 0.3.0.
 
 Still open:
 
@@ -246,7 +246,8 @@ never changes (`id`, the Ethernet MAC) and its firmware version (`fr`), in the s
 3. **A new function or a new protocol needs code.** A function: an entry in `FUNCTIONS` with its defaults,
    its default keys in the protocol, its text in `strings.json` and `translations/en.json`, its icon in
    `icons.json`. A protocol: a module in `protocols/` that implements the device interface (`device.py`:
-   identify, the cheap status, the full state with a revision, commands, the named errors) and a line in
+   identify, the cheap status, the full state with a revision, commands, the named errors; and, if the device can,
+waiting for a change, which makes the integration wait in place of polling) and a line in
    `PROTOCOLS`. A function of section 8 keeps the ID and meaning set down there.
 
 **Refused, with "update the integration":** an `api` newer than the integration knows, for a known model too,
@@ -385,3 +386,32 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
 | A power cut, a crash, the network lost | The connection ends or times out with no reply. On reconnecting, an old tag is answered at once if the device restarted |
 | Too many connections | Nothing: idle connections are closed, not a held one |
 | Core not started | 503 at once; nothing is held |
+
+### What the integration does with it (0.3.0 on)
+
+1. **At set-up**, the first status and state as before. When the state has `ws` and the status a `w`, the
+   integration waits: `GET /dsp/wait/<w>`, on a connection of its own that it closes after each answer
+   (`Connection: close` in the request). The 3 s poll stops while a wait is out.
+2. **Each answer** (`wa` 0, 1, 2) is shown at once: the status keys (`sb`, `sd`, `k`, `s`, `rs`) from the reply
+   itself; the state is read only when the reply's `r` is not the last one seen. Then it waits again with the
+   reply's `w`. Nothing else is asked while nothing changes: one request every 25 s.
+3. **Its own time limit** is `ws` + 10 s (35 s): the device's "nothing changed" always comes first, and a
+   device that stopped answering shows within that time.
+4. **Every other ending** falls back to the 3 s poll:
+
+   | Ending | What the integration does |
+   |---|---|
+   | `wa` 3 (no room) | Polls for 30 s (longer than one hold, so another client's wait has been answered once by then), then waits again |
+   | `wa` 4 (restarting) | The connection is closed with the answer; polls (the entities go unavailable while the device is away and come back by themselves); the state is read again when it is back, then it waits again with the new tag |
+   | 404 | Polls, as with firmware without push, and does not ask again until the device has been away or the entry is reloaded |
+   | 503, 500 | Polls for 10 s, then waits again |
+   | The connection ends, or 35 s with no answer | Polls at once (the poll decides whether the device is there), for 10 s, then waits again |
+   | A reply that is not a wait's (no `wa` or no `w`; or answered at once with the very tag sent) | Polls for 10 s, then waits again |
+
+5. **A command** reads the state itself, as before. A wait answered for that same change finds the state read
+   already and reads it no second time (the two take turns).
+6. **Unloading, reloading, Home Assistant stopping:** the waiting connection is closed at once, so the device's
+   place for it is free again; a reload waits again on a new connection. Never two waits for one device.
+7. **Connections at the worst moment: two** (the held wait, and one state read or command). The device has seven
+   for everyone.
+8. **Diagnostics** say whether the device is waited on or polled, and how each wait ended, by count.

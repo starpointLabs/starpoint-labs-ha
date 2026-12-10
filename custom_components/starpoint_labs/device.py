@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from enum import IntEnum
+from typing import Any, Protocol, runtime_checkable
 
 import aiohttp
 
@@ -41,6 +42,10 @@ class DeviceRefusedError(DeviceError):
 
 class DeviceBadReplyError(DeviceError):
     """Something answered, but not as the device should (not its format, parts missing, not a known device)."""
+
+
+class DeviceNoPushError(DeviceError):
+    """The device does not offer waiting for a change (firmware without it): it is polled."""
 
 
 class DeviceUnsupportedError(DeviceError):
@@ -89,7 +94,29 @@ class DeviceReading:
     model: str | None = None  # as reported, from DSP Preamp firmware 20.06
     product: str | None = None  # the product's own name, as reported, from DSP Preamp firmware 20.06
     api: int | None = None
+    # Push: the device's tag for this moment (opaque, compared whole), and in the state the longest time in
+    # seconds the device holds a wait. None: the device offers no waiting.
+    token: str | None = None
+    hold: float | None = None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)  # for diagnostics
+
+
+class WaitEnd(IntEnum):
+    """How a wait for a change ended."""
+
+    NOW = 0  # at once: the token was not the device's present one
+    CHANGED = 1  # something changed while it waited
+    TIMED_OUT = 2  # the device's own time limit passed with no change (the same token)
+    NO_ROOM = 3  # not held: the device holds as many waits as it can, for other clients
+    RESTARTING = 4  # the device is about to restart; the connection is closed
+
+
+@dataclass(frozen=True)
+class DeviceChange:
+    """The answer to a wait: the device's status at that moment (with its new token), and how it came."""
+
+    status: DeviceReading
+    end: WaitEnd
 
 
 class Device(Protocol):
@@ -109,6 +136,18 @@ class Device(Protocol):
 
     async def send(self, *commands: Command) -> int:
         """Send the commands in one request. Returns the revision the device answers with."""
+
+
+@runtime_checkable
+class WaitingDevice(Device, Protocol):
+    """A device that can tell when it changes. Optional: a device without it is polled."""
+
+    async def wait_for_change(self, token: str, limit: float) -> DeviceChange:
+        """Ask the device to answer when its status is no longer the one ``token`` names, or when its own time
+        limit passes. On a connection of its own, beside the other requests, and closed when the wait ends,
+        whatever the ending (cancelled too). Raises DeviceNoPushError when the device has no waiting, and the
+        other DeviceErrors as the other requests do; DeviceOfflineError when the connection ends or ``limit``
+        seconds pass with no answer."""
 
 
 class DeviceProtocol(Protocol):

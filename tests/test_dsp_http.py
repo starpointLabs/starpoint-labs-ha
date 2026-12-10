@@ -13,9 +13,11 @@ from custom_components.starpoint_labs.device import (
     Command,
     DeviceBadReplyError,
     DeviceBusyError,
+    DeviceNoPushError,
     DeviceOfflineError,
     DeviceRefusedError,
     DeviceUnsupportedError,
+    WaitEnd,
 )
 from custom_components.starpoint_labs.protocols import dsp_http
 from custom_components.starpoint_labs.protocols.dsp_http import DspHttp, DspHttpDevice, Key, encode_name, identify
@@ -364,3 +366,85 @@ async def test_board_1_on_firmware_20_08(session: aiohttp.ClientSession) -> None
     assert (state.model, state.product, state.api, state.firmware) == ("dsp-preamp", "DSP Preamp", 1, "20.08")
     assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS)
     assert state.values["volume"] == -34.5 and status.values["input_format"] == "No signal"
+
+
+# ------------------------------------------------------------------------------------------- push: /dsp/wait
+@pytest.fixture
+async def fake20():
+    f = FakePreamp(firmware="20.08")
+    f.hold_s = 0.3
+    await f.start()
+    yield f
+    await f.stop()
+
+
+async def test_the_state_and_status_carry_the_tag_and_the_hold(fake20: FakePreamp, session) -> None:
+    device = DSP_PREAMP.connect(fake20.host, fake20.port, session)
+    state, status = await device.read_state(), await device.read_status()
+    assert state.hold == 0.3 and state.token == status.token == fake20.tag()
+    old = FakePreamp()  # 20.04: neither
+    await old.start()
+    try:
+        device = DSP_PREAMP.connect(old.host, old.port, session)
+        state, status = await device.read_state(), await device.read_status()
+    finally:
+        await old.stop()
+    assert state.hold is None and state.token is None and status.token is None
+
+
+async def test_each_ending_of_a_wait(fake20: FakePreamp, session) -> None:
+    device = DSP_PREAMP.connect(fake20.host, fake20.port, session)
+    tag = fake20.tag()
+    change = await device.wait_for_change("nonsense", 2.0)
+    assert change.end is WaitEnd.NOW and change.status.token == tag
+    change = await device.wait_for_change(tag, 2.0)  # nothing changes: the device's own 0.3 s
+    assert change.end is WaitEnd.TIMED_OUT and change.status.token == tag
+    waiting = asyncio.create_task(device.wait_for_change(tag, 2.0))
+    await asyncio.sleep(0.05)
+    fake20.set_spdif(True, "48 kHz")
+    change = await waiting
+    assert change.end is WaitEnd.CHANGED and change.status.values["input_format"] == "48 kHz"
+    assert change.status.token != tag and change.status.revision == fake20.state["r"]
+    fake20.others_held = 2
+    assert (await device.wait_for_change(change.status.token, 2.0)).end is WaitEnd.NO_ROOM
+    fake20.others_held = 0
+    waiting = asyncio.create_task(device.wait_for_change(change.status.token, 2.0))
+    for _ in range(200):
+        if fake20.held:
+            break
+        await asyncio.sleep(0.01)
+    await fake20.restart(down=0.1)
+    assert (await waiting).end is WaitEnd.RESTARTING
+    assert fake20.closed_after_end == 1  # the client closed it: the device sends no close
+    assert fake20.requests[0] == "/dsp/wait/nonsense" and fake20.requests[1] == f"/dsp/wait/{tag}"
+
+
+async def test_a_wait_s_errors(fake20: FakePreamp, session) -> None:
+    device = DSP_PREAMP.connect(fake20.host, fake20.port, session)
+    fake20.wait_missing = True
+    with pytest.raises(DeviceNoPushError):
+        await device.wait_for_change("x", 1.0)
+    fake20.wait_missing = False
+    for code in (503, 500):
+        fake20.wait_error = code
+        with pytest.raises(DeviceBusyError):
+            await device.wait_for_change("x", 1.0)
+    fake20.wait_error = None
+    fake20.wait_bad_reply = True
+    with pytest.raises(DeviceBadReplyError):
+        await device.wait_for_change("x", 1.0)
+    fake20.wait_bad_reply = False
+    fake20.wait_hangs = True
+    with pytest.raises(DeviceOfflineError):
+        await device.wait_for_change(fake20.tag(), 0.5)  # its own time limit
+    await asyncio.sleep(0.05)
+    assert fake20.waits_closed_by_client == 1
+
+
+async def test_a_device_that_does_not_take_its_own_tag(fake20: FakePreamp, session) -> None:
+    """Answered at once with the very tag sent: every wait would end at once. A bad reply, so the integration polls."""
+    fake20.edit_status = lambda out: out.update(w="a/b")
+    device = DSP_PREAMP.connect(fake20.host, fake20.port, session)
+    with pytest.raises(DeviceBadReplyError, match="own tag"):
+        await device.wait_for_change("a/b", 1.0)
+    assert fake20.held == 0

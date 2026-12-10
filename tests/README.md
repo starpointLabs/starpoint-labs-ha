@@ -9,6 +9,7 @@ Run: `.venv\Scripts\python -m pytest` (about 20 s).
 | `test_config_flow.py` | Good host, wrong host, not a device, an unknown model taken or refused ("update the integration"), an `api` too new (flow and set-up), a preamp with and without `model`, core not started, already set up, discovery (with and without TXT records), set-up retry |
 | `test_entities.py` | The DSP Preamp as 0.1.0 showed it (a fixed list: entity IDs, names, values, icons, categories, ranges, units), the unique IDs, every command, unavailable and back, refused, shut down, polling cost |
 | `test_product_line.py` | Replies that lack something give no entity; an unknown model on the defaults; the test-only second model (`second_model.py`) as a data-only entry; reserved IDs refused; no entity class for one product; the device's name, model, model ID and serial number; no `/dsp/` outside the protocol module; the old domain gone |
+| `test_push.py` | Waiting on a 20.08 device: changes shown at once, every ending of a wait (`wa` 0 to 4, 404, 503, 500, a bad reply, no answer, the connection ending), the poll as the fallback and back, availability, a command read once, the waiting connection closed on unload, reload and stop, older firmware polled as before, diagnostics. The fake holds a wait for under a second |
 | `test_diagnostics_and_texts.py` | Diagnostics redacted, every function's text present, the version in one place |
 
 ## Home Assistant's test plugin on Windows
@@ -37,3 +38,8 @@ later (`power_delay`), go away and come back (`go_away()`, `come_back()`), and r
 firmware 20.06 on does, on top of an older reply (`report_model=True`), report a product name (`product=`), and change each state or status
 reply before it goes (`edit_state`, `edit_status`: a reply without the mode list, with two groups, without the
 input keys).
+
+With 20.08 it also answers `/dsp/wait/<tag>` as the preamp does (docs/interface.md, section 9), held for
+`hold_s` seconds: every ending can be made (`others_held` for `wa` 3, `restart()` for `wa` 4 with no close from
+its side, `wait_missing` for 404, `wait_error` for 503 and 500, `wait_bad_reply`, `wait_hangs`, `go_away()`),
+and it counts whether the client closed its waiting connection (`waits_closed_by_client`, `closed_after_end`).

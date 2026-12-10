@@ -112,3 +112,17 @@ async def test_the_20_08_recording() -> None:
     for name in ("poll_9.json", "wait_0.json", "wait_2.json"):
         assert "w" in load_recorded(name, "20.08")
     assert load_recorded("wait_2.json", "20.08") == {**load_recorded("poll_9.json", "20.08"), "wa": 2}
+
+
+async def test_a_wait_s_reply_has_the_recorded_shape() -> None:
+    """As tests/recorded/20.08/wait_0.json: the page-9 status with "wa" last; no Accept-Ranges header."""
+    fake = FakePreamp(firmware="20.08")
+    await fake.start()
+    try:
+        async with aiohttp.ClientSession() as s, s.get(f"http://{fake.address}/dsp/wait/0") as r:
+            body, headers = json.loads(await r.text()), r.headers
+    finally:
+        await fake.stop()
+    recorded = load_recorded("wait_0.json", "20.08")
+    assert list(body) == list(recorded) and body["wa"] == 0
+    assert "Accept-Ranges" not in headers and headers["Cache-Control"] == "no-store"

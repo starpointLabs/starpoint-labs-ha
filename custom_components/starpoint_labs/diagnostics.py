@@ -23,10 +23,16 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Starpoi
         "entry": async_redact_data({"unique_id": entry.unique_id, **entry.data}, redact),
         "model": entry.runtime_data.model.name,
         "protocol": entry.runtime_data.model.protocol.name,
-        "polling": {
+        "updates": {
+            # "waiting": a wait is out on the device (push); "polling": the status every interval_s seconds
+            "by": "waiting" if coordinator.waiting else "polling",
+            "push_offered": coordinator.push_offered,
             "interval_s": SCAN_INTERVAL.total_seconds(),
             "last_update_success": coordinator.last_update_success,
             "state_reads": coordinator.state_reads,
+            # how each wait ended: now, changed, timed_out, no_room, restarting (the device's answers); no_push,
+            # busy, lost (no answer), bad_reply, state_failed
+            "wait_ends": dict(coordinator.wait_ends),
         },
         "last_state": async_redact_data(dict(data.state.raw), redact) if data else None,
         "last_status": async_redact_data(dict(data.status.raw), redact) if data else None,
