@@ -91,3 +91,15 @@ def test_hacs_json_and_brand_images() -> None:
     for name, side in (("icon", 256), ("icon@2x", 512), ("dark_icon", 256), ("dark_icon@2x", 512)):
         with Image.open(COMPONENT / "brand" / f"{name}.png") as img:
             assert img.format == "PNG" and img.size == (side, side) and img.mode == "RGBA", name
+            assert img.getchannel("A").getbbox() == (0, 0, side, side), name  # the mark fills the square
+    # The wide logo: trimmed, in its own proportions (wider than high), its shortest side 128 to 256 and twice that
+    for name, low, high in (
+        ("logo", 128, 256),
+        ("logo@2x", 256, 512),
+        ("dark_logo", 128, 256),
+        ("dark_logo@2x", 256, 512),
+    ):
+        with Image.open(COMPONENT / "brand" / f"{name}.png") as img:
+            assert img.format == "PNG" and img.mode == "RGBA", name
+            assert img.width > img.height and low <= img.height <= high, name
+            assert img.getchannel("A").getbbox() == (0, 0, *img.size), name  # trimmed
