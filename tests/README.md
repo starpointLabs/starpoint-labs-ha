@@ -28,10 +28,12 @@ On Linux none of this is needed and the shims are never imported (`fcntl` and `r
 
 ## The fake preamp
 
-`fake_preamp.py`, built from `recorded/20.04/` (a real board, read only) and `docs/interface.md`. It keeps state
+`fake_preamp.py`, built from `recorded/20.04/` and `recorded/20.08/` (a real board, read only) and
+`docs/interface.md`. It answers as 20.04 by default, or as 20.08 (`firmware="20.08"`: `model`, `product`, `api`,
+the device ID, and the status's tag `w`). It keeps state
 (two presets, groups, modes, power), and can be slow (`delay`), answer 503 (`CORE_NOT_STARTED`), send HTML
 (`BAD_REPLY`), drop (`DROP`, `drop_next`) or hang (`HANG`) a request, carry out standby and shutdown a moment
 later (`power_delay`), go away and come back (`go_away()`, `come_back()`), and report `model` and `api` as
-firmware 20.06 will (`report_model=True`), report a product name (`product=`), and change each state or status
+firmware 20.06 on does, on top of an older reply (`report_model=True`), report a product name (`product=`), and change each state or status
 reply before it goes (`edit_state`, `edit_status`: a reply without the mode list, with two groups, without the
 input keys).

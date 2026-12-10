@@ -37,7 +37,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _unique_id(data: DeviceData, host: str, port: int) -> str:
-    """The device's ID when it has one; until then the host as entered (CONFIRM, docs/interface.md 4)."""
+    """The device's ID when it has one; until then the host as entered (docs/interface.md 4)."""
     if data.state.device_id:
         return data.state.device_id.lower()
     host = host.strip().lower().rstrip(".")
@@ -165,9 +165,8 @@ class StarpointConfigFlow(ConfigFlow, domain=DOMAIN):
 
         - ``_http._tcp`` with the instance name "DSP Preamp": every DSP Preamp firmware 20.xx. Up to 20.05 it
           carries no TXT records, so the device's state or its host name decides the unique ID.
-        - ``_starpoint-labs._tcp``, from DSP Preamp firmware 20.06 (CONFIRM: until a 20.06 board has been seen),
-          with TXT records ``model``, ``product``, ``id``, ``fr``, ``proto``, ``api``; 20.06 puts them on
-          ``_http._tcp`` too.
+        - ``_starpoint-labs._tcp``, from DSP Preamp firmware 20.06 (seen on 20.08), with TXT records ``model``,
+          ``product``, ``id``, ``fr``, ``proto``, ``api``; the same records are on ``_http._tcp`` from 20.06.
 
         The TXT records go through the same rules as the device's own answer, before anything is asked of it:
         a ``proto`` this version does not have, an ``api`` newer than it knows, an unknown ``model`` without

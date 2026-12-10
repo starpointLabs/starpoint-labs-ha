@@ -33,7 +33,7 @@ async def test_good_host(hass: HomeAssistant, fake: FakePreamp) -> None:
         CONF_MODEL: "dsp-preamp",
         CONF_PROTOCOL: "dsp-http",
     }
-    # 20.04 has no device ID: the host is the unique ID (CONFIRM)
+    # 20.04 has no device ID: the host is the unique ID
     assert result["result"].unique_id == f"{fake.host}:{fake.port}"
     await hass.async_block_till_done()
     assert hass.states.get("number.dsp_preamp_master_volume").state == "-30.0"
@@ -198,7 +198,7 @@ async def test_refused_with_the_update_text(hass: HomeAssistant, fake: FakePream
 
 
 async def test_a_preamp_without_model_is_a_dsp_preamp(hass: HomeAssistant, fake: FakePreamp) -> None:
-    """Firmware 20.04 and 20.05 report no "model": the DSP Preamp's keys make it one (CONFIRM until 20.06)."""
+    """Firmware 20.04 and 20.05 report no "model": the DSP Preamp's keys make it one."""
     assert "model" not in fake.state
     result = await _user(hass, fake.host, fake.port)
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -223,7 +223,7 @@ async def test_a_preamp_that_reports_its_model(hass: HomeAssistant) -> None:
 
 
 def _announcement(fake: FakePreamp, **txt: str) -> ZeroconfServiceInfo:
-    """DSP Preamp firmware 20.06, as planned: its own service, with TXT records. CONFIRM until seen."""
+    """DSP Preamp firmware 20.06 and later: its own service, with TXT records (as seen from 20.08)."""
     return ZeroconfServiceInfo(
         ip_address=ip_address(fake.host),
         ip_addresses=[ip_address(fake.host)],
@@ -327,3 +327,44 @@ async def test_setup_of_a_dsp_preamp_whose_api_is_too_new(hass: HomeAssistant, f
     assert e.state is ConfigEntryState.SETUP_ERROR
     assert "needs a newer version of the integration" in (e.reason or "")
     assert not [r for r in fake.requests if r.startswith("/dsp/set/")]
+
+
+async def test_discovery_as_board_1_on_20_08_announces_itself(hass: HomeAssistant) -> None:
+    """Both services carry the same six TXT records (seen with dns-sd on 20.08); the state is the 20.08
+    recording. The entry is known by the device ID from the announcement, and named by the product."""
+    fake = FakePreamp(firmware="20.08")
+    await fake.start()
+    txt = {
+        "api": "1",
+        "proto": "dsp-http",
+        "fr": "20.08",
+        "id": "0200005E0001",
+        "product": "DSP Preamp",
+        "model": "dsp-preamp",
+    }
+    try:
+        for service in ("_starpoint-labs._tcp.local.", "_http._tcp.local."):
+            info = ZeroconfServiceInfo(
+                ip_address=ip_address(fake.host),
+                ip_addresses=[ip_address(fake.host)],
+                hostname="dsp-preamp.local.",
+                name=f"DSP Preamp.{service}",
+                port=fake.port,
+                type=service,
+                properties=txt,
+            )
+            result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_ZEROCONF}, data=info)
+            if service.startswith("_starpoint"):
+                assert result["type"] is FlowResultType.FORM and result["step_id"] == "zeroconf_confirm"
+                assert result["description_placeholders"]["firmware"] == "20.08"
+                result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+                assert result["type"] is FlowResultType.CREATE_ENTRY
+                assert result["title"] == "DSP Preamp (dsp-preamp.local)"
+                assert result["result"].unique_id == "0200005e0001"
+                await hass.async_block_till_done()
+                assert hass.states.get("number.dsp_preamp_master_volume").state == "-34.5"
+            else:  # the same device on the other service: known by its ID
+                assert result["type"] is FlowResultType.ABORT and result["reason"] == "already_configured"
+    finally:
+        await hass.config_entries.async_unload(hass.config_entries.async_entries(DOMAIN)[0].entry_id)
+        await fake.stop()

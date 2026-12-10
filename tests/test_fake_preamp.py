@@ -94,3 +94,21 @@ async def test_go_away_and_come_back(fake: FakePreamp) -> None:
         await _get(fake, "/dsp/poll/9")
     await fake.come_back()
     assert (await _get(fake, "/dsp/poll/9"))[0] == 200
+
+
+async def test_the_20_08_recording() -> None:
+    """Firmware 20.08's replies: the state as recorded, the status with the tag beside the 20.04 keys."""
+    fake = FakePreamp(firmware="20.08")
+    await fake.start()
+    try:
+        _, state = await _get(fake, "/dsp/state")
+        _, poll = await _get(fake, "/dsp/poll/9")
+    finally:
+        await fake.stop()
+    recorded = load_recorded("state.json", "20.08")
+    assert {k: v for k, v in state.items() if k != "w"} == {k: v for k, v in recorded.items() if k != "w"}
+    assert {"model", "product", "api", "w", "ws"} <= set(state) and state["id"] == "0200005E0001"
+    assert set(poll) == set(load_recorded("poll_9.json", "20.08"))
+    for name in ("poll_9.json", "wait_0.json", "wait_2.json"):
+        assert "w" in load_recorded(name, "20.08")
+    assert load_recorded("wait_2.json", "20.08") == {**load_recorded("poll_9.json", "20.08"), "wa": 2}

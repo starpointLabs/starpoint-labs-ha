@@ -49,8 +49,8 @@ def _adopt_device_id(hass: HomeAssistant, entry: StarpointConfigEntry, coordinat
     """Once the firmware reports a device ID (empty on DSP Preamp firmware 20.05 and older), it becomes the
     entry's unique ID.
 
-    Entities and the device are keyed by the entry, so nothing else changes. CONFIRM: the DSP Preamp's device ID
-    is its Ethernet MAC from firmware 20.06; until the firmware fills it, the unique ID is the host as entered.
+    Entities and the device are keyed by the entry, so nothing else changes. The DSP Preamp's device ID is its
+    Ethernet MAC from firmware 20.06 (seen on 20.08); until then the unique ID is the host as entered.
     """
     device_id = coordinator.data.state.device_id.lower()
     if not device_id or entry.unique_id == device_id:

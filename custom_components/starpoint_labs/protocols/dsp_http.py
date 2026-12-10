@@ -50,14 +50,13 @@ PRIVATE_KEYS = frozenset({"id", "lic"})
 
 
 def _product(raw: Mapping[str, Any]) -> str | None:
-    """The product's own name ("DSP Preamp"), reported from firmware 20.06. CONFIRM: until a 20.06 board has
-    been seen reporting it."""
+    """The product's own name ("DSP Preamp"), reported from firmware 20.06 (seen on 20.08)."""
     product = raw.get("product")
     return product.strip() if isinstance(product, str) and product.strip() else None
 
 
 # A device that answers /dsp/state with these and reports no "model" is a DSP Preamp: firmware before 20.06
-# reports none. CONFIRM: until a 20.06 board has been seen reporting "model" and "api".
+# reports none (recorded on 20.04); from 20.06 it reports "model" and "api" (recorded on 20.08).
 _DSP_PREAMP_KEYS = ("og", "md", "mv", "fr")
 _DSP_PREAMP_MODEL = "dsp-preamp"
 
@@ -314,8 +313,8 @@ async def identify(host: str, port: int, session: aiohttp.ClientSession) -> Devi
     """What the device at this address is: one ``/dsp/state``.
 
     From firmware 20.06 the state carries ``model`` and ``api``. A device without ``model`` that answers with the
-    DSP Preamp's keys is a DSP Preamp (CONFIRM, see ``_DSP_PREAMP_KEYS``). Anything else is not a device this
-    protocol knows: DeviceBadReplyError.
+    DSP Preamp's keys is a DSP Preamp (firmware before 20.06, see ``_DSP_PREAMP_KEYS``). Anything else is not a
+    device this protocol knows: DeviceBadReplyError.
     """
     raw = await _Http(host, session, port=port)._get("/dsp/state")
     if "model" in raw:

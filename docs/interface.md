@@ -124,22 +124,50 @@ only when a user or an automation asks for one.
 
 ## 4. Telling preamps apart
 
-- `id` in the state is the device ID: the Ethernet MAC as 12 hex digits once the licence is built. On 20.04 it
-  is **empty**.
-- mDNS: host name `dsp-preamp`, instance name `DSP Preamp`, one service `_http._tcp` on port 80, **no TXT
-  records**. Every unit announces the same names.
-- **What the integration uses (CONFIRM):** the state's `id` when it is not empty; until then, the host name or
-  address as entered (or as discovered), lowercased. A second entry is refused when its unique ID matches, and
-  also when its host resolves to the same address as an existing entry's. Discovery: Home Assistant's zeroconf
-  on `_http._tcp.local.` with the name `dsp preamp*`. It finds a preamp, but cannot tell two apart.
-- **From firmware 20.06** (planned; CONFIRM until a 20.06 board has been seen): `id` is the Ethernet MAC in
-  every build; the state gains `"model":"dsp-preamp"` and `"api":1`; and the preamp announces
-  `_starpoint-labs._tcp` on port 80 beside `_http._tcp`, both with TXT records `model`, `id`, `fr`, `proto`
-  (`dsp-http`) and `api`; and `"product":"DSP Preamp"` in the state and `product=DSP Preamp` in both
-  services' TXT records. The integration (0.2.0) matches both services; with an `id` record it knows a preamp
-  before asking it anything. From the announcement alone it refuses a `proto` it does not have, an `api` newer
-  than it knows and an unknown `model` without `api` (section 7).
-- With two preamps on one network the fixed host name also collides (CONFIRM: what the preamp's mDNS does then).
+- **The device ID:** `id` in the state, the unit's Ethernet MAC as 12 hex digits in capitals (`0200005E0001`
+  in the recording), in every build from firmware 20.06. Firmware 20.05 and older report it **empty**.
+- **The state names the device** from 20.06: `"model":"dsp-preamp"`, `"product":"DSP Preamp"`, `"api":1`, beside
+  `fr`. Before 20.06 none of the three is there.
+- **mDNS** (seen on 20.08): host name `dsp-preamp.local`, instance name `DSP Preamp`, two services on port 80,
+  `_starpoint-labs._tcp` and `_http._tcp`, **both with the same six TXT records**:
+
+  | Record | Value |
+  |---|---|
+  | `model` | `dsp-preamp` |
+  | `product` | `DSP Preamp` |
+  | `id` | the device ID, as in the state |
+  | `fr` | the firmware version (`20.08`) |
+  | `proto` | `dsp-http` |
+  | `api` | `1` |
+
+  Firmware 20.05 and older announce only `_http._tcp`, with no TXT records.
+
+**What the integration uses:** the device ID when the device has one; until then (20.05 and older), the host name
+or address as entered (or as discovered), lowercased. A second entry is refused when its unique ID matches, and
+also when its host resolves to the same address as an existing entry's. An entry set up before the firmware
+reported a device ID takes it as its unique ID once it does. Discovery listens on both services; with an `id`
+record a preamp is known before it is asked anything, and an entry set up by address follows the device to a new
+address. From the announcement alone the integration refuses a `proto` it does not have, an `api` newer than it
+knows and an unknown `model` without `api` (section 7).
+
+### Two units with one name
+
+Every unit starts with the same host name and instance name. The preamp's mDNS settles a clash itself:
+
+- **The host name.** When two units claim `dsp-preamp.local`, the one with the **higher IPv4 address keeps it**,
+  whichever started first; the other renames itself `dsp-preamp-2.local` (then `-3`, and so on) and announces
+  that.
+- **The services.** The instance name is renamed the same way: `DSP Preamp-2`.
+- **Only mDNS changes.** The unit's own displays and its DHCP host name still say `dsp-preamp`.
+
+**What the integration does about it today:**
+
+- **Discovered units** are each known by the `id` record, set up by address, and followed to a new address: two
+  units are two cards and two entries, whatever their names.
+- **An entry added by hand with the name `dsp-preamp.local`** follows the name, not the device. If a second unit
+  with a higher address joins, the name passes to it, and the entry would then read and command the other unit;
+  the integration does not notice this today. With more than one unit, add each from its discovery card or by its
+  address, not by the shared name.
 
 ## 5. What the preamp answers, by state
 
@@ -204,8 +232,8 @@ never changes (`id`, the Ethernet MAC) and its firmware version (`fr`), in the s
 **Refused, with "update the integration":** an `api` newer than the integration knows, for a known model too,
 in the config flow and at the set-up of an existing entry; an unknown model that reports no `api`; in
 discovery, a `proto` the integration does not have. A device with no `model` that answers with the DSP
-Preamp's keys (`og`, `md`, `mv`, `fr`) is a DSP Preamp (firmware before 20.06; CONFIRM until 20.06 has been
-seen); anything else is not a Starpoint Labs device.
+Preamp's keys (`og`, `md`, `mv`, `fr`) is a DSP Preamp (firmware before 20.06, which reports no `model`);
+anything else is not a Starpoint Labs device.
 
 **The device in Home Assistant:**
 

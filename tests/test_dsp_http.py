@@ -256,7 +256,7 @@ def test_private_keys() -> None:
 
 # ------------------------------------------------------------------------------------------- identify
 async def test_identify_a_preamp_that_names_no_model(fake: FakePreamp, session: aiohttp.ClientSession) -> None:
-    """Firmware 20.04 and 20.05: no "model"; the DSP Preamp's keys make it one (CONFIRM until 20.06)."""
+    """Firmware 20.04 and 20.05: no "model"; the DSP Preamp's keys make it one."""
     ident = await identify(fake.host, fake.port, session)
     assert (ident.model, ident.reported, ident.api, ident.firmware, ident.device_id) == (
         "dsp-preamp",
@@ -269,7 +269,7 @@ async def test_identify_a_preamp_that_names_no_model(fake: FakePreamp, session: 
 
 
 async def test_identify_a_preamp_that_names_its_model(session: aiohttp.ClientSession) -> None:
-    """Firmware 20.06, as planned: "model" and "api" in the state, and a device ID."""
+    """Firmware 20.06 on: "model" and "api" in the state, and a device ID."""
     fake = FakePreamp(report_model=True)
     fake.state["id"] = "020000A1B2C3"
     await fake.start()
@@ -303,7 +303,7 @@ def test_the_protocol_is_named() -> None:
 
 
 async def test_identify_reads_the_product(fake: FakePreamp, session: aiohttp.ClientSession) -> None:
-    """Firmware 20.06, as planned: "product" beside "model" (CONFIRM until a 20.06 board has been seen)."""
+    """Firmware 20.06 on: "product" beside "model"; an empty one is no name."""
     fake.state.update(model="dsp-preamp", api=1, product="DSP Preamp")
     ident = await identify(fake.host, fake.port, session)
     assert ident.product == "DSP Preamp"
@@ -340,3 +340,27 @@ def test_reserved_and_unknown_ids_are_refused() -> None:
         DspHttp({"bass": Key("bs", command="bass:{value}")})
     with pytest.raises(ValueError, match="no function"):
         DspHttp({"loudness": Key("ld")})
+
+
+async def test_board_1_on_firmware_20_08(session: aiohttp.ClientSession) -> None:
+    """The replies recorded from board 1 on 20.08 (tests/recorded/20.08): the model, product, interface version
+    and device ID it reports, and every function the DSP Preamp has."""
+    fake = FakePreamp(firmware="20.08")
+    await fake.start()
+    try:
+        ident = await identify(fake.host, fake.port, session)
+        device = DSP_PREAMP.connect(fake.host, fake.port, session)
+        state, status = await device.read_state(), await device.read_status()
+    finally:
+        await fake.stop()
+    assert (ident.model, ident.product, ident.reported, ident.api, ident.device_id, ident.firmware) == (
+        "dsp-preamp",
+        "DSP Preamp",
+        True,
+        1,
+        "0200005E0001",
+        "20.08",
+    )
+    assert (state.model, state.product, state.api, state.firmware) == ("dsp-preamp", "DSP Preamp", 1, "20.08")
+    assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS)
+    assert state.values["volume"] == -34.5 and status.values["input_format"] == "No signal"

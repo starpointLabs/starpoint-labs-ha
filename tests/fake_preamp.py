@@ -1,8 +1,8 @@
-"""A fake DSP Preamp: answers /dsp/state, /dsp/poll/<page> and /dsp/set/<commands> as firmware 20.04 does,
-for the keys the integration uses.
+"""A fake DSP Preamp: answers /dsp/state, /dsp/poll/<page> and /dsp/set/<commands> as firmware 20.04 does
+(the default) or as 20.08 does (``firmware="20.08"``), for the keys the integration uses.
 
-Built from the replies recorded from board 1 (tests/recorded/20.04/) and from the firmware's behaviour as
-docs/interface.md describes it. It keeps state, so a command changes what the next state shows, and it
+Built from the replies recorded from board 1 (tests/recorded/20.04/ and 20.08/) and from the firmware's
+behaviour as docs/interface.md describes it. It keeps state, so a command changes what the next state shows, and it
 can be slow, answer 503, send a bad reply, drop the connection (a restart) or stop listening.
 
 Run on its own, to point a real Home Assistant at it:
@@ -25,7 +25,8 @@ from typing import Any
 
 from aiohttp import web
 
-RECORDED = Path(__file__).parent / "recorded" / "20.04"
+RECORDED = Path(__file__).parent / "recorded"
+FIRMWARES = ("20.04", "20.08")  # the recordings there
 
 MV_MIN = -80.0  # the lowest master volume
 OG_MIN, OG_MAX = -20.0, 6.0  # a group trim's range
@@ -40,9 +41,9 @@ DROP = "drop"  # the connection is closed without a reply (the preamp restarting
 HANG = "hang"  # no reply until the client gives up
 
 
-def load_recorded(name: str) -> dict[str, Any]:
-    """A reply recorded from board 1, parsed."""
-    return json.loads((RECORDED / name).read_text(encoding="utf-8"))
+def load_recorded(name: str, firmware: str = "20.04") -> dict[str, Any]:
+    """A reply recorded from board 1 with this firmware, parsed."""
+    return json.loads((RECORDED / firmware / name).read_text(encoding="utf-8"))
 
 
 def _strtof(val: str) -> float:
@@ -72,16 +73,25 @@ class FakePreamp:
         *,
         report_model: bool = False,
         product: str | None = None,
+        firmware: str = "20.04",
     ) -> None:
-        base = copy.deepcopy(state if state is not None else load_recorded("state.json"))
+        if firmware not in FIRMWARES:
+            raise ValueError(f"no recording of firmware {firmware}")
+        base = copy.deepcopy(state if state is not None else load_recorded("state.json", firmware))
         if report_model:
-            # Firmware 20.06, as planned: the state names the model and the interface's version, beside
-            # "fr". CONFIRM: built from the plan, not yet recorded from a board.
+            # From firmware 20.06 the state names the model and the interface's version beside "fr", as the
+            # 20.08 recording shows. Here added to an older reply.
             base["model"], base["api"] = "dsp-preamp", 1
         if product is not None:
-            base["product"] = product  # 20.06, as planned: the product's own name (CONFIRM, as above)
+            base["product"] = product  # from 20.06: the product's own name (the 20.08 recording has it)
         self.state: dict[str, Any] = base
-        poll = poll if poll is not None else load_recorded("poll_9.json")
+        # Firmware 20.08 on: "w" (the status's tag) in the state and the status, "ws" in the state
+        self.push = "ws" in base
+        self.hold_s = int(base.get("ws", 25))
+        self.start_id = "5e1f0a03"  # the first part of the tag; a new one at each restart (come_back)
+        self._tag_seq = 0
+        self._tag_status: str | None = None
+        poll = poll if poll is not None else load_recorded("poll_9.json", firmware)
         self.spdif_locked: int = int(poll.get("k", 0))
         self.spdif_text: str = str(poll.get("s", "No signal"))
         # The two presets: master, mute, output groups and modes belong to each (og_[which], presets_[which])
@@ -117,15 +127,21 @@ class FakePreamp:
         self.state["r"] = (self.state["r"] + 1) & 0xFFFFFFFF
 
     def state_json(self) -> dict[str, Any]:
+        tag = self.tag()  # taken before the state is built, as the preamp does
         out = copy.deepcopy(self.state)
         out.update(copy.deepcopy(self.active))
+        out.pop("w", None)
+        out.pop("ws", None)
+        if self.push:
+            out["w"], out["ws"] = tag, self.hold_s
         if self.edit_state is not None:
             self.edit_state(out)
         return out
 
-    def poll_json(self, page: int) -> dict[str, Any]:
+    def _status_part(self) -> dict[str, Any]:
+        """The status keys of a page-9 reply: everything before the meters. The tag follows these."""
         s = self.state
-        out: dict[str, Any] = {
+        return {
             "r": s["r"],
             "nr": s.get("nr", 0),
             "rs": s["rs"],
@@ -134,6 +150,17 @@ class FakePreamp:
             "k": self.spdif_locked,
             "s": self.spdif_text,
         }
+
+    def tag(self) -> str:
+        """The status's tag: ``<start id>-<count>``; the count goes up when the status part changes."""
+        now = json.dumps(self._status_part(), separators=(",", ":"))
+        if now != self._tag_status:
+            self._tag_status = now
+            self._tag_seq += 1
+        return f"{self.start_id}-{self._tag_seq}"
+
+    def poll_json(self, page: int) -> dict[str, Any]:
+        out: dict[str, Any] = self._status_part()
         if page == 0:
             out["m"] = [-140.0] * 8
         elif 1 <= page <= 6:
@@ -143,6 +170,8 @@ class FakePreamp:
         else:
             out["m"] = []
         out["pi"] = 50
+        if self.push and page > 8:
+            out["w"] = self.tag()
         if self.edit_status is not None:
             self.edit_status(out)
         return out
