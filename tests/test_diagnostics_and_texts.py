@@ -48,8 +48,8 @@ def test_every_translation_key_in_code_has_a_text() -> None:
     for f in shown:
         text = strings["entity"][f.platform][f.name]["name"]
         assert ("{n}" in text) == f.numbered, f
-        for option in f.options:
-            assert strings["entity"][f.platform][f.name]["state"][option] == option, f
+        # hassfest takes only lowercase state keys: a select's fixed options ("A", "B") are shown as they are
+        assert "state" not in strings["entity"][f.platform][f.name], f
     assert entity_keys == {f.name for f in shown}  # no text for a function that is not there
     code = "".join(p.read_text(encoding="utf-8") for p in COMPONENT.rglob("*.py"))
     for key in re.findall(r'translation_key="([a-z_]+)"', code):
@@ -72,6 +72,7 @@ def test_manifest() -> None:
     assert manifest["documentation"] == REPO
     assert manifest["issue_tracker"] == f"{REPO}/issues"
     assert manifest["codeowners"] == ["@starpointLabs"]
+    assert manifest["categories"] == ["media_entertainment.speakers_audio"]
     # hassfest's order: domain, name, then the rest alphabetically
     keys = list(manifest)
     assert keys[:2] == ["domain", "name"] and keys[2:] == sorted(keys[2:])

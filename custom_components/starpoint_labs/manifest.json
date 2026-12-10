@@ -1,7 +1,12 @@
 {
   "domain": "starpoint_labs",
   "name": "Starpoint Labs",
-  "codeowners": ["@starpointLabs"],
+  "categories": [
+    "media_entertainment.speakers_audio"
+  ],
+  "codeowners": [
+    "@starpointLabs"
+  ],
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://github.com/starpointLabs/starpoint-labs-ha",
