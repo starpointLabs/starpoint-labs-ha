@@ -419,7 +419,7 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
    |---|---|
    | `wa` 3 (no room) | Polls for 30 s (longer than one hold, so another client's wait has been answered once by then), then waits again |
    | `wa` 4 (restarting) | The connection is closed with the answer; polls (the entities go unavailable while the device is away and come back by themselves); the state is read again when it is back, then it waits again with the new tag |
-   | 404 | Polls, as with firmware without push, and does not ask again until the device has been away or the entry is reloaded |
+   | 404 (from a device whose state has `ws`) | Polls for 60 s, then asks again (0.3.1 on; 0.3.0 asked again only after the device had been away). A device whose state has no `ws` is never asked |
    | 503, 500 | Polls for 10 s, then waits again |
    | The connection ends, or 35 s with no answer | Polls at once (the poll decides whether the device is there), for 10 s, then waits again |
    | A reply that is not a wait's (no `wa` or no `w`; or answered at once with the very tag sent) | Polls for 10 s, then waits again |
@@ -434,4 +434,9 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
    place for it is free again; a reload waits again on a new connection. Never two waits for one device.
 7. **Connections at the worst moment: two** (the held wait, and one state read or command). The device has seven
    for everyone.
-8. **Diagnostics** say whether the device is waited on or polled, and how each wait ended, by count.
+8. **Diagnostics**, under `push`: whether the device is waited on or polled now, since when, why it is polled
+   (`no_push_offered`, `not_found`, `no_room`, `device_busy`, `device_away`, `bad_reply`, `unexpected_error`,
+   `another_unit`, `newer_interface`, `task_ended`, or `not_started` before the first wait), how each wait ended
+   by count (with `unexpected`), the replies dropped, and the kind (class name) of the last error nobody
+   expected. Nothing private: no address, no ID, no error text. The learned remote codes (`ir.k`) are given as
+   their number only.

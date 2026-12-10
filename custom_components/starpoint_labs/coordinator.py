@@ -23,11 +23,13 @@ from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import (
     DOMAIN,
     PUSH_MARGIN,
     PUSH_NO_ROOM,
+    PUSH_NOT_FOUND_RETRY,
     PUSH_RETRY,
     PUSH_UNEXPECTED_MAX,
     SCAN_INTERVAL,
@@ -114,8 +116,13 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self._another: DeviceReading | None = None
         # Push
         self.waiting = False  # a wait is out or its answer is being taken in: the regular poll is off
+        # Why the device is polled now (None while it is waited on), and since when it is waited on or polled for
+        # that reason (diagnostics). The reasons: not_started (set-up, before the first wait), no_push_offered,
+        # not_found (404), no_room, device_busy, device_away, bad_reply, unexpected_error, another_unit,
+        # newer_interface, task_ended.
+        self.why_polled: str | None = "not_started"
+        self.since = dt_util.utcnow()
         self.wait_ends: Counter[str] = Counter()  # how each wait ended (diagnostics)
-        self._no_push = False  # the device has no waiting (404): not asked again until it was away, or a reload
         self._force_state = False  # the device was away: the next read takes the full state too
         # A command's read, a poll's or a wait's: one at a time, so one change is read once, and in order
         self._reading = asyncio.Lock()
@@ -206,10 +213,9 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         return await self._with_state(prev, status, force_state)
 
     def _was_away(self) -> None:
-        """The device went away (or said it restarts): it may come back with other firmware, so its state is read
-        again, and whether it offers waiting is asked again."""
+        """The device went away (or said it restarts): it may come back with other firmware, or be another unit,
+        so its state is read again."""
         self._force_state = True
-        self._no_push = False
 
     @property
     def _issue_id(self) -> str:
@@ -342,11 +348,10 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
     @property
     def push_offered(self) -> bool:
         """The device can be waited on: its protocol has waiting, its last state gave the longest hold and its
-        status a tag, it has not answered that it has no waiting, and no other unit answers in its place."""
+        status a tag, and no other unit answers in its place."""
         data = self.data
         return (
             isinstance(self.device, WaitingDevice)
-            and not self._no_push
             and self._another is None
             and data is not None
             and data.state.hold is not None
@@ -387,7 +392,7 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 self.device.host,
                 exc_info=(type(err), err, err.__traceback__) if err is not None else None,
             )
-        self._poll()
+        self._poll("task_ended")
 
     async def _on_stop(self, _event: Event) -> None:
         await self.async_stop_push()
@@ -404,9 +409,12 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         await self.async_stop_push()
         await super().async_shutdown()
 
-    def _poll(self) -> None:
-        """Waiting is not possible now: the regular poll runs."""
+    def _poll(self, why: str) -> None:
+        """Waiting is not possible now, for this reason: the regular poll runs."""
+        if self.waiting or self.why_polled != why:
+            self.since = dt_util.utcnow()
         self.waiting = False
+        self.why_polled = why
         if self.update_interval != SCAN_INTERVAL:
             self.update_interval = SCAN_INTERVAL
             if not self._shutdown_requested:
@@ -415,7 +423,10 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
     def _no_poll(self) -> None:
         """A wait is out: the regular poll stops (the wait's answer, at the latest after the device's longest
         hold, keeps the data current and shows a device that went away)."""
+        if not self.waiting:
+            self.since = dt_util.utcnow()
         self.waiting = True
+        self.why_polled = None
         self.update_interval = None
         self._async_unsub_refresh()
 
@@ -427,11 +438,10 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         while True:
             try:
                 if delay:
-                    self._poll()
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(delay)  # polled meanwhile (_poll, by whoever set the delay)
                     delay = 0.0
                 if not (self.last_update_success and self.push_offered):
-                    self._poll()
+                    self._poll(self._why_not_offered())
                     self._wake.clear()
                     await self._wake.wait()  # the next refresh that changes something
                     continue
@@ -439,6 +449,13 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 self._unexpected_in_a_row = 0
             except Exception as err:  # the task must go on, whatever went wrong
                 delay = self._unexpected(err)
+
+    def _why_not_offered(self) -> str:
+        if self._another is not None:
+            return "another_unit"
+        if not self.last_update_success:
+            return "device_away"
+        return "no_push_offered"
 
     def _unexpected(self, err: Exception) -> float:
         """An error nobody expected, while waiting or taking an answer in: logged with its traceback the first time
@@ -457,42 +474,49 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
             )
         else:
             _LOGGER.debug("%s: unexpected error while waiting again (%s)", self.device.host, kind)
-        self._poll()
+        self._poll("unexpected_error")
         return min(PUSH_RETRY * 2 ** (self._unexpected_in_a_row - 1), PUSH_UNEXPECTED_MAX)
 
     async def _wait_once(self) -> float:
         """One wait and what follows it. Returns 0 to wait again at once, else how many seconds to poll first."""
         data = self.data
         if data is None or data.state.hold is None or data.status.token is None:
+            self._poll("no_push_offered")
             return 0.0  # no waiting offered at this moment: the loop polls until it is
         reads = self._status_reads
         self._no_poll()
         try:
             change = await self.device.wait_for_change(data.status.token, data.state.hold + PUSH_MARGIN)
         except DeviceNoPushError:
+            # 404, from a device whose state offers waiting (a firmware that is just starting, say): polled, and
+            # asked again later. A device whose state does not offer it is not asked at all (push_offered).
             self.wait_ends["no_push"] += 1
-            self._no_push = True  # polled from now on, until the device was away or the entry is reloaded
-            return 0.0
+            self._poll("not_found")
+            return PUSH_NOT_FOUND_RETRY
         except DeviceBusyError:  # 503 (not started) or 500 (no memory)
             self.wait_ends["busy"] += 1
+            self._poll("device_busy")
             return PUSH_RETRY
         except DeviceOfflineError as err:  # the connection ended or timed out with no answer
             self.wait_ends["lost"] += 1
             _LOGGER.debug("%s: the wait ended with no answer: %s", self.device.host, err)
-            self._poll()
+            self._poll("device_away")
             await self.async_request_refresh()  # the poll decides whether the device is there
             return PUSH_RETRY
         except DeviceError as err:  # a reply that is not a wait's
             self.wait_ends["bad_reply"] += 1
             _LOGGER.debug("%s: the wait's reply could not be read: %s", self.device.host, err)
+            self._poll("bad_reply")
             return PUSH_RETRY
         self.wait_ends[change.end.name.lower()] += 1
         if change.end is WaitEnd.NO_ROOM:
+            self._poll("no_room")
             return PUSH_NO_ROOM
         if change.end is WaitEnd.RESTARTING:
             # The connection is closed; the device is away for a few seconds. The poll shows it going and coming
             # back; then waiting starts again from the new state.
             self._was_away()
+            self._poll("device_away")
             return PUSH_RETRY
         try:
             async with self._reading:
@@ -506,14 +530,14 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 if not self._shutdown_requested and (new != self.data or not self.last_update_success):
                     self.async_set_updated_data(new)
                 return 0.0
-        except (DeviceUnsupportedError, AnotherDeviceError):
-            self._poll()
+        except (DeviceUnsupportedError, AnotherDeviceError) as err:
+            self._poll("another_unit" if isinstance(err, AnotherDeviceError) else "newer_interface")
             await self.async_request_refresh()  # the poll shows it (and its notice)
             return PUSH_RETRY
         except DeviceError as err:
             self.wait_ends["state_failed"] += 1
             _LOGGER.debug("%s: the state after a wait could not be read: %s", self.device.host, err)
-            self._poll()
+            self._poll("bad_reply")
             await self.async_request_refresh()
             return PUSH_RETRY
 

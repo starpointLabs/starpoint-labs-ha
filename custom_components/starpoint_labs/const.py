@@ -32,6 +32,10 @@ PUSH_UNEXPECTED_MAX: Final = 300.0  # s
 # The device held as many waits as it can for other clients ("no room"): polled for this long, then asked again.
 # Longer than the device's 25 s hold, so a place held by another client has been answered at least once by then.
 PUSH_NO_ROOM: Final = 30.0  # s
+# A device whose state offers waiting answered the wait with 404 (a preamp that is just starting might, for a
+# moment): polled for this long, then asked again, not never: one request a minute against twenty
+# polls costs nothing, and a 404 that passes costs a minute of polling at most.
+PUSH_NOT_FOUND_RETRY: Final = 60.0  # s
 
 # After a standby or shutdown command the device's main loop carries the request out a moment later: the state
 # is read again this often until it shows the change.

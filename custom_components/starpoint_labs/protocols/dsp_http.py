@@ -56,7 +56,9 @@ DEFAULT_TIMEOUT = 5.0  # s; the device answers in milliseconds when it answers a
 
 # The device ID is the Ethernet MAC (and the licence's subject); "lic" holds it again.
 PRIVATE_KEYS = frozenset({"id", "lic"})
-# Its form: 12 hex digits (docs/interface.md, section 4); an entry's unique ID is stored lowercased.
+# Learned remote codes ("ir.k"): the codes of the owner's remote. Diagnostics give only how many.
+COUNTED_KEYS = frozenset({"ir.k"})
+# The device ID's form: 12 hex digits (docs/interface.md, section 4); an entry's unique ID is stored lowercased.
 DEVICE_ID = re.compile(r"[0-9A-Fa-f]{12}")
 
 
@@ -233,6 +235,7 @@ class DspHttpDevice(_Http):
     """One device that speaks dsp-http, read and commanded through its model's keys."""
 
     private_keys = PRIVATE_KEYS
+    counted_keys = COUNTED_KEYS
 
     def __init__(self, host: str, session: aiohttp.ClientSession, *, keys: Mapping[str, Key], **kwargs: Any) -> None:
         super().__init__(host, session, **kwargs)
@@ -336,7 +339,7 @@ class DspHttpDevice(_Http):
         status, text = await self._fetch(path, aiohttp.ClientTimeout(total=limit), close=True)
         body = self._parse(text)
         if status == 404:
-            raise DeviceNoPushError(f"{self.host}: no /dsp/wait (firmware before 20.08)")
+            raise DeviceNoPushError(f"{self.host}: no /dsp/wait (firmware before 20.08, or not ready)")
         if status in (500, 503):  # no memory for the reply; the core has not started
             err = body.get("err") if body is not None else None
             raise DeviceBusyError(f"{self.host}: busy ({status} {err or ''})".rstrip())

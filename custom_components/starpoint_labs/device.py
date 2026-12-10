@@ -45,7 +45,7 @@ class DeviceBadReplyError(DeviceError):
 
 
 class DeviceNoPushError(DeviceError):
-    """The device does not offer waiting for a change (firmware without it): it is polled."""
+    """The device does not offer waiting for a change at this moment (404): it is polled, and asked again later."""
 
 
 class AnotherDeviceError(DeviceError):
@@ -136,6 +136,7 @@ class Device(Protocol):
 
     host: str
     private_keys: frozenset[str]  # keys of the raw replies that diagnostics hide
+    counted_keys: frozenset[str]  # dotted paths of lists in the raw state that diagnostics give as their length
 
     @property
     def base_url(self) -> str:

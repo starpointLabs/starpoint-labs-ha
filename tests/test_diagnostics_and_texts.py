@@ -27,8 +27,8 @@ async def test_diagnostics(hass: HomeAssistant, entry: MockConfigEntry, fake: Fa
     assert diag["last_state"]["id"] == "**REDACTED**"
     assert diag["last_state"]["fr"] == "20.04"
     assert diag["last_status"]["s"] == "No signal"
-    assert diag["updates"]["interval_s"] == 3.0
-    assert diag["updates"]["by"] == "polling" and diag["updates"]["push_offered"] is False  # 20.04: no push
+    assert diag["push"]["interval_s"] == 3.0
+    assert diag["push"]["by"] == "polling" and diag["push"]["push_offered"] is False  # 20.04: no push
     text = json.dumps(diag)
     assert "020000A1B2C3" not in text and "020000a1b2c3" not in text
     assert fake.host not in text

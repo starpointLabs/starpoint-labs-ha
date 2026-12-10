@@ -21,12 +21,14 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.starpoint_labs import coordinator as coordinator_module
 from custom_components.starpoint_labs.const import CONF_MODEL, CONF_PROTOCOL, DOMAIN, SCAN_INTERVAL
 from custom_components.starpoint_labs.coordinator import StarpointCoordinator
 from custom_components.starpoint_labs.diagnostics import async_get_config_entry_diagnostics
+from custom_components.starpoint_labs.protocols.dsp_http import DspHttpDevice
 from tests.conftest import tick
 from tests.fake_preamp import FakePreamp
 
@@ -222,29 +224,23 @@ async def test_a_restart_closes_the_connection_and_starts_again(
     assert _waits(fake20)[-1] == f"/dsp/wait/{fake20.tag()}" and fake20.tag().startswith(fake20.start_id)
 
 
-async def test_no_wait_on_the_device_polls_and_asks_again_only_after_it_was_away(
-    hass: HomeAssistant, fake20: FakePreamp
+async def test_no_wait_on_a_device_that_offers_it_is_asked_again_later(
+    hass: HomeAssistant, fake20: FakePreamp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """404: the device has no waiting after all. Polled, as 0.2.0 does, and not asked again until it was away."""
+    """404 from a device whose state has "ws" (a preamp that is just starting might answer so for a moment): polled,
+    as 0.2.0 does, and asked again after PUSH_NOT_FOUND_RETRY (60 s in use), not never."""
+    monkeypatch.setattr(coordinator_module, "PUSH_NOT_FOUND_RETRY", 0.5, raising=False)
     fake20.wait_missing = True
     entry = await _setup(hass, fake20)
     c = _coordinator(entry)
     await until(lambda: c.wait_ends["no_push"] == 1)
-    for _ in range(3):
-        await poll(hass, entry)
-    await asyncio.sleep(0.2)
-    assert len(_waits(fake20)) == 1 and not c.waiting and c._unsub_refresh is not None
+    assert not c.waiting and c._unsub_refresh is not None
     fake20.external_change(mv=-10.0)
     await poll(hass, entry)
     assert hass.states.get(VOLUME).state == "-10.0"
-    # The device goes away and comes back (a firmware update, say): asked again
+    await until(lambda: c.wait_ends["no_push"] >= 2)  # asked again, with no restart of the device in between
     fake20.wait_missing = False
-    await fake20.go_away()
-    await poll(hass, entry)
-    await fake20.come_back()
-    await poll(hass, entry)
-    await until(lambda: fake20.held == 1)
-    assert c.waiting
+    await until(lambda: fake20.held == 1 and c.waiting)
 
 
 @pytest.mark.parametrize("code", [503, 500])
@@ -342,8 +338,74 @@ async def test_diagnostics_say_how_the_device_is_followed(
     c = _coordinator(pushed)
     await until(lambda: c.wait_ends["timed_out"] >= 1)
     diag = await async_get_config_entry_diagnostics(hass, pushed)
-    assert diag["updates"]["by"] == "waiting"
-    assert diag["updates"]["push_offered"] is True
-    assert diag["updates"]["wait_ends"]["timed_out"] >= 1
+    push = diag["push"]
+    assert push["by"] == "waiting" and push["why_polled"] is None
+    assert dt_util.parse_datetime(push["since"]) <= dt_util.utcnow()
+    assert push["push_offered"] is True
+    assert push["wait_ends"]["timed_out"] >= 1
+    assert push["last_unexpected_error"] is None and push["replies_dropped"] == 0
     text = repr(diag)
     assert "0200005E0001" not in text and "0200005e0001" not in text and fake20.host not in text
+
+
+async def _diagnostics_when(hass: HomeAssistant, entry: MockConfigEntry, why: str) -> dict:
+    c = _coordinator(entry)
+    await until(lambda: not c.waiting and c.why_polled == why)
+    return (await async_get_config_entry_diagnostics(hass, entry))["push"]
+
+
+async def test_diagnostics_say_why_the_device_is_polled(
+    hass: HomeAssistant, fake20: FakePreamp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Polled because of no room, then of an error nobody expected: the reason, since when, the error's kind and
+    no text of its message (which could carry an address)."""
+    fake20.others_held = 2
+    entry = await _setup(hass, fake20)
+    push = await _diagnostics_when(hass, entry, "no_room")
+    assert push["by"] == "polling" and push["wait_ends"]["no_room"] >= 1
+    since = push["since"]
+    fake20.others_held = 0
+
+    async def wait(self, token: str, limit: float):
+        raise RuntimeError(f"made to fail at {fake20.host}")
+
+    monkeypatch.setattr(DspHttpDevice, "wait_for_change", wait)
+    push = await _diagnostics_when(hass, entry, "unexpected_error")
+    assert push["since"] > since
+    assert push["wait_ends"]["unexpected"] >= 1 and push["last_unexpected_error"] == "RuntimeError"
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert "made to fail" not in repr(diag) and fake20.host not in repr(diag)
+
+
+async def test_diagnostics_when_the_device_has_no_wait(
+    hass: HomeAssistant, fake20: FakePreamp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(coordinator_module, "PUSH_NOT_FOUND_RETRY", 30.0, raising=False)
+    fake20.wait_missing = True
+    entry = await _setup(hass, fake20)
+    push = await _diagnostics_when(hass, entry, "not_found")
+    assert push["wait_ends"]["no_push"] == 1
+
+
+async def test_diagnostics_of_older_firmware(hass: HomeAssistant, entry: MockConfigEntry, fake: FakePreamp) -> None:
+    push = (await async_get_config_entry_diagnostics(hass, entry))["push"]
+    assert push["by"] == "polling" and push["why_polled"] == "no_push_offered" and push["push_offered"] is False
+
+
+async def test_diagnostics_leave_out_the_learned_remote_codes(hass: HomeAssistant) -> None:
+    """The codes learned from the owner's remote (``ir.k``): only how many there are."""
+    fake = FakePreamp(firmware="20.08")
+    fake.state["ir"]["k"] = [{"p": 1, "a": 4, "c": 8}, {"p": 1, "a": 4, "c": 9}]  # made up
+    await fake.start()
+    try:
+        entry = await _setup(hass, fake)
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        assert diag["last_state"]["ir"]["k"] == 2
+        assert diag["last_state"]["ir"]["sp"] == fake.state["ir"]["sp"]  # the rest of "ir" as it is
+        assert diag["last_status"]["k"] == 0  # the status's "k" (the input's lock) is another key
+        assert fake.state["ir"]["k"][0] == {"p": 1, "a": 4, "c": 8}  # the coordinator's copy untouched
+        assert isinstance(entry.runtime_data.coordinator.data.state.raw["ir"]["k"], list)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    finally:
+        await fake.stop()
