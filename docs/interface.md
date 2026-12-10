@@ -411,8 +411,11 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
    | A reply that is not a wait's (no `wa` or no `w`; or answered at once with the very tag sent) | Polls for 10 s, then waits again |
    | An error nobody expected (a fault in the integration, not an answer of the device's) | Logged with its traceback the first time its kind is seen, counted; polls for 10 s, doubled with each one in a row up to 5 min, then waits again. The waiting task never ends by an error; should it end all the same, the poll is switched on |
 
-5. **A command** reads the state itself, as before. A wait answered for that same change finds the state read
-   already and reads it no second time (the two take turns).
+5. **A command** reads the state itself, as before. Reads take turns (a command's, a poll's, a wait's), and a
+   wait's reply is never shown over data read after the wait was sent: a reply that had to wait while a command
+   read the device is dropped, nothing is read for it, and the next wait goes out with the present tag (the
+   device answers at once if anything still differs). So the entities never step back to an older status, and
+   one change is read once.
 6. **Unloading, reloading, Home Assistant stopping:** the waiting connection is closed at once, so the device's
    place for it is free again; a reload waits again on a new connection. Never two waits for one device.
 7. **Connections at the worst moment: two** (the held wait, and one state read or command). The device has seven

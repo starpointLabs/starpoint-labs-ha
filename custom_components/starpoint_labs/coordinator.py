@@ -109,7 +109,10 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self.wait_ends: Counter[str] = Counter()  # how each wait ended (diagnostics)
         self._no_push = False  # the device has no waiting (404): not asked again until it was away, or a reload
         self._force_state = False  # the device was away: the next read takes the full state too
-        self._reading = asyncio.Lock()  # a command's read, or a wait's: one at a time, so one change is read once
+        # A command's read, a poll's or a wait's: one at a time, so one change is read once, and in order
+        self._reading = asyncio.Lock()
+        self._status_reads = 0  # status reads finished: a wait's reply older than the last one is not shown
+        self.replies_dropped = 0  # waits' replies dropped for that (diagnostics)
         self._waiter: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()  # the data changed: the waiting task looks again whether it can wait
         # Errors nobody expected while waiting: the last one's kind (diagnostics), how many in a row (the pause
@@ -138,7 +141,9 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         return DeviceData.of(state, status)
 
     async def _read(self, prev: DeviceData | None, force_state: bool = False) -> DeviceData:
-        return await self._with_state(prev, await self.device.read_status(), force_state)
+        status = await self.device.read_status()
+        self._status_reads += 1
+        return await self._with_state(prev, status, force_state)
 
     def _was_away(self) -> None:
         """The device went away (or said it restarts): it may come back with other firmware, so its state is read
@@ -181,7 +186,8 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
 
     async def _async_update_data(self) -> DeviceData:
         try:
-            data = await self._read(self.data)
+            async with self._reading:
+                data = await self._read(self.data)
         except DeviceUnsupportedError as err:
             self._newer_api_seen(err)
             raise ConfigEntryError(
@@ -211,8 +217,8 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         """Send a command, then read the state again so entities show what the device has, not what was asked.
 
         ``settled`` is for commands the device's main loop carries out a moment later (standby, shutdown): the
-        state is read again, a few times, until it holds. A wait answered for the same change meanwhile finds
-        the state already read (``_reading``), and reads it no second time.
+        state is read again, a few times, until it holds. A wait answered meanwhile finds that the data moved on
+        while its reply waited (``_reading``): the reply is dropped, and nothing is read for it.
         """
         async with self._reading:
             data = await self._command(command, settled)
@@ -386,6 +392,7 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         data = self.data
         if data is None or data.state.hold is None or data.status.token is None:
             return 0.0  # no waiting offered at this moment: the loop polls until it is
+        reads = self._status_reads
         self._no_poll()
         try:
             change = await self.device.wait_for_change(data.status.token, data.state.hold + PUSH_MARGIN)
@@ -416,7 +423,16 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
             return PUSH_RETRY
         try:
             async with self._reading:
+                if self._status_reads != reads:
+                    # Another read finished after this wait was sent (a command's, while its reply waited here):
+                    # the reply may be older than what is shown. Dropped; the next wait goes out with the present
+                    # tag, and the device answers it at once if anything still differs.
+                    self.replies_dropped += 1
+                    return 0.0
                 new = await self._with_state(self.data, change.status, force_state=False)
+                if not self._shutdown_requested and (new != self.data or not self.last_update_success):
+                    self.async_set_updated_data(new)
+                return 0.0
         except DeviceUnsupportedError:
             self._poll()
             await self.async_request_refresh()  # the poll shows it (and its notice)
@@ -427,9 +443,6 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
             self._poll()
             await self.async_request_refresh()
             return PUSH_RETRY
-        if not self._shutdown_requested and (new != self.data or not self.last_update_success):
-            self.async_set_updated_data(new)
-        return 0.0
 
 
 @dataclass(frozen=True)
