@@ -1,0 +1,336 @@
+"""The ``dsp-http`` protocol: the HTTP interface of the DSP Preamp (firmware 20.xx). No Home Assistant in it.
+
+The only module that knows the ``/dsp/`` addresses and the keys of their replies. It implements the device
+interface (``device.py``): where each function (``functions.py``) is read and how it is sent. The default keys
+are the DSP Preamp's; another model on dsp-http gives its own keys for the functions it has them for, as data
+(``DspHttp(keys=...)``). See docs/interface.md for every key and command used here.
+
+- status: ``GET /dsp/poll/9``, 80 bytes: the change counter ``r``, power state and the S/PDIF status. Page 9
+  makes the firmware read no meters and take nothing from an open web page.
+- state: ``GET /dsp/state``, the full state (about 3.5 to 7 KB). Asked for only when ``r`` changed.
+- commands: ``GET /dsp/set/<key>:<value>[,<key>:<value>...]``.
+
+The device answers one request at a time; so does this module, per device.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import aiohttp
+
+from ..device import (
+    Command,
+    DeviceBadReplyError,
+    DeviceBusyError,
+    DeviceIdentity,
+    DeviceOfflineError,
+    DeviceReading,
+    DeviceRefusedError,
+    DeviceUnsupportedError,
+)
+from ..functions import check_function_ids
+
+NAME = "dsp-http"
+# The newest version of the /dsp/ interface ("api" in the state) this module knows. A device reporting a newer
+# one is refused with "update the integration". "api" changes only when a key or command is removed or changes
+# its meaning; adding a key does not change it.
+API = 1
+STATUS_PAGE = 9  # a page number the web page never uses: no meters, no clip bits (docs/interface.md, section 2)
+DEFAULT_PORT = 80
+DEFAULT_TIMEOUT = 5.0  # s; the device answers in milliseconds when it answers at all
+
+# The device ID is the Ethernet MAC (and the licence's subject); "lic" holds it again.
+PRIVATE_KEYS = frozenset({"id", "lic"})
+
+
+def _product(raw: Mapping[str, Any]) -> str | None:
+    """The product's own name ("DSP Preamp"), reported from firmware 20.06. CONFIRM: until a 20.06 board has
+    been seen reporting it."""
+    product = raw.get("product")
+    return product.strip() if isinstance(product, str) and product.strip() else None
+
+
+# A device that answers /dsp/state with these and reports no "model" is a DSP Preamp: firmware before 20.06
+# reports none. CONFIRM: until a 20.06 board has been seen reporting "model" and "api".
+_DSP_PREAMP_KEYS = ("og", "md", "mv", "fr")
+_DSP_PREAMP_MODEL = "dsp-preamp"
+
+
+@dataclass(frozen=True)
+class Key:
+    """Where one function is in the replies, and how it is sent.
+
+    ``path``: dotted, in the state (or the status, ``status=True``); a list there for a numbered function.
+    ``command``: a format with ``{value}`` (a switch's 0 or 1, a number, a select's index from 0), ``{option}``
+    (a select's option from 1) and ``{n}`` (a numbered function's item from 1); None for a reading.
+    ``options``: a list beside it whose length is a select's number of options.
+    ``names``: a list the value indexes; the function's value is the item (None when the index is not in it).
+    """
+
+    path: str
+    status: bool = False
+    command: str | None = None
+    options: str | None = None
+    names: str | None = None
+
+
+# The DSP Preamp's keys (docs/interface.md, section 1): the defaults for every model on dsp-http.
+DEFAULT_KEYS: dict[str, Key] = {
+    "volume": Key("mv", command="master:{value:.2f}"),
+    "mute": Key("mu", command="mute:{value}"),
+    "standby": Key("sb", status=True, command="standby:{value}"),
+    "shutdown": Key("sd", status=True, command="shutdown:{value}"),
+    "preset": Key("a", command="preset:{value}"),
+    "group_trim": Key("og.t", command="o{n}.t:{value:.1f}"),
+    "group_mute": Key("og.m", command="o{n}.m:{value}"),
+    "group_name": Key("og.n"),
+    "mode": Key("md.a", options="md.n", command="md.r:{option}"),
+    "mode_name": Key("md.a", names="md.n"),
+    "input_signal": Key("k", status=True),
+    "input_format": Key("s", status=True),
+}
+
+_MISSING = object()
+
+
+def _at(raw: Mapping[str, Any], path: str) -> Any:
+    v: Any = raw
+    for part in path.split("."):
+        if not isinstance(v, Mapping) or part not in v:
+            return _MISSING
+        v = v[part]
+    return v
+
+
+def encode_name(text: str) -> str:
+    """A name as the preamp takes it in a command: hex of its printable ASCII characters (0x20 to 0x7E).
+
+    The web page does the same (cleanName, then hex); the preamp keeps 10 characters of a group name and 8 of a
+    mode name. No function sends names yet.
+    """
+    return "".join(f"{ord(c):02x}" for c in text if 0x20 <= ord(c) <= 0x7E)
+
+
+class _Http:
+    """Requests to one device, one at a time, never overlapping."""
+
+    def __init__(
+        self,
+        host: str,
+        session: aiohttp.ClientSession,
+        *,
+        port: int = DEFAULT_PORT,
+        timeout: float = DEFAULT_TIMEOUT,
+        password: str | None = None,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self._session = session
+        self._timeout = aiohttp.ClientTimeout(total=timeout)
+        # CONFIRM: the preamp has no password today (as v13.40). When the firmware gets one, how it is sent
+        # is decided there; _auth() is the one place that adds it to a request.
+        self._password = password
+        self._lock = asyncio.Lock()
+
+    @property
+    def base_url(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host and not self.host.startswith("[") else self.host
+        return f"http://{host}" if self.port == DEFAULT_PORT else f"http://{host}:{self.port}"
+
+    def _auth(self) -> dict[str, str]:
+        """Headers for a password. None today."""
+        return {}
+
+    async def _get(self, path: str) -> dict[str, Any]:
+        url = self.base_url + path
+        async with self._lock:
+            for attempt in (1, 2):
+                try:
+                    async with self._session.get(url, timeout=self._timeout, headers=self._auth()) as resp:
+                        status = resp.status
+                        text = await resp.text(errors="replace")
+                    break
+                except TimeoutError as err:
+                    raise DeviceOfflineError(f"{self.host}: no answer within {self._timeout.total:g} s") from err
+                except aiohttp.ClientConnectorError as err:  # a new connection failed: nobody there
+                    raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
+                except (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError) as err:
+                    # The device's server closes an idle kept-alive connection when it needs the socket for
+                    # another client: the pooled connection was stale. Once more on a new one. Every command
+                    # sets an absolute value, so a repeat is harmless.
+                    if attempt == 2:
+                        raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
+                except aiohttp.ClientError as err:
+                    raise DeviceOfflineError(f"{self.host}: {err.__class__.__name__}: {err}") from err
+                except OSError as err:
+                    raise DeviceOfflineError(f"{self.host}: {err}") from err
+        body = self._parse(text)
+        if status == 200:
+            if body is None:
+                raise DeviceBadReplyError(f"{self.host}{path}: the reply is not JSON")
+            return body
+        err = body.get("err") if body is not None else None
+        if status in (429, 503) or err == "svcwait":
+            raise DeviceBusyError(f"{self.host}: busy ({status} {err or ''})".rstrip())
+        if isinstance(err, str) and (status in (400, 403, 409) or err == "svc"):
+            # Firmware 20.05 and older send 403 and 429 with the status line "500" (docs/interface.md, 5)
+            raise DeviceRefusedError(status, err, f"{self.host}: refused ({status} {err})")
+        raise DeviceBadReplyError(f"{self.host}{path}: HTTP {status}")
+
+    @staticmethod
+    def _parse(text: str) -> dict[str, Any] | None:
+        try:
+            body = json.loads(text)
+        except ValueError:
+            return None
+        return body if isinstance(body, dict) else None
+
+
+def _api(raw: Mapping[str, Any], host: str) -> int | None:
+    api = raw.get("api")
+    if api is None:
+        return None
+    if isinstance(api, bool) or not isinstance(api, int):
+        raise DeviceBadReplyError(f"{host}: the state's api is not a number")
+    return api
+
+
+class DspHttpDevice(_Http):
+    """One device that speaks dsp-http, read and commanded through its model's keys."""
+
+    private_keys = PRIVATE_KEYS
+
+    def __init__(self, host: str, session: aiohttp.ClientSession, *, keys: Mapping[str, Key], **kwargs: Any) -> None:
+        super().__init__(host, session, **kwargs)
+        self._keys = keys
+
+    def _reading(self, raw: dict[str, Any], status: bool) -> DeviceReading:
+        values: dict[str, Any] = {}
+        options: dict[str, int] = {}
+        for function, key in self._keys.items():
+            if key.status != status:
+                continue
+            value = _at(raw, key.path)
+            if value is _MISSING:
+                continue
+            if key.options is not None:
+                listed = _at(raw, key.options)
+                if not isinstance(listed, list) or not listed:
+                    continue
+                options[function] = len(listed)
+            if key.names is not None:
+                names = _at(raw, key.names)
+                if not isinstance(names, list):
+                    continue
+                ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value < len(names)
+                value = names[value] if ok else None
+            values[function] = value
+        try:
+            revision = int(raw["r"])
+        except (KeyError, TypeError, ValueError) as err:
+            raise DeviceBadReplyError(f"{self.host}: the reply has no revision ({err})") from err
+        return DeviceReading(revision=revision, values=values, options=options, raw=raw)
+
+    async def read_status(self) -> DeviceReading:
+        """The cheap request: ``/dsp/poll/9``."""
+        return self._reading(await self._get(f"/dsp/poll/{STATUS_PAGE}"), status=True)
+
+    async def read_state(self) -> DeviceReading:
+        """The full state: ``/dsp/state``."""
+        raw = await self._get("/dsp/state")
+        api = _api(raw, self.host)
+        model = str(raw["model"]) if "model" in raw else None
+        if api is not None and api > API:
+            raise DeviceUnsupportedError(
+                _product(raw) or model or _DSP_PREAMP_MODEL,
+                f"{self.host}: interface version {api}, this integration knows {API}",
+            )
+        if "fr" not in raw:
+            raise DeviceBadReplyError(f"{self.host}: the state has no firmware version")
+        reading = self._reading(raw, status=False)
+        return DeviceReading(
+            revision=reading.revision,
+            values=reading.values,
+            options=reading.options,
+            firmware=str(raw["fr"]),
+            device_id=str(raw.get("id", "")),
+            model=model,
+            product=_product(raw),
+            api=api,
+            raw=raw,
+        )
+
+    def _command(self, command: Command) -> str:
+        key = self._keys.get(command.function)
+        if key is None or key.command is None:
+            raise ValueError(f"no command for {command.function!r}")
+        numbered = "{n}" in key.command
+        n = command.index
+        if numbered != (n is not None) or (n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 1)):
+            raise ValueError(f"{command.function}: item {n!r}")
+        v = command.value
+        if isinstance(v, bool):
+            v = int(v)
+        elif isinstance(v, float) and not math.isfinite(v):
+            raise ValueError(f"{command.function}: not a number")
+        elif not isinstance(v, (int, float)):
+            raise ValueError(f"{command.function}: {v!r}")
+        if "{option}" in key.command and (not isinstance(v, int) or v < 0):
+            raise ValueError(f"{command.function}: option {v!r}")
+        return key.command.format(value=v, option=int(v) + 1, n=n)
+
+    async def send(self, *commands: Command) -> int:
+        """``/dsp/set/<commands>``. Every command is checked before anything is sent."""
+        if not commands:
+            raise ValueError("no command")
+        cmd = ",".join(self._command(c) for c in commands)
+        raw = await self._get(f"/dsp/set/{cmd}")
+        try:
+            return int(raw["r"])
+        except (KeyError, TypeError, ValueError) as err:
+            raise DeviceBadReplyError(f"{self.host}: the command's reply lacks {err}") from err
+
+
+class DspHttp:
+    """The dsp-http protocol with one model's keys: the default keys, with the model's own where it has them."""
+
+    name = NAME
+
+    def __init__(self, keys: Mapping[str, Key] | None = None) -> None:
+        check_function_ids(keys or {}, NAME)
+        self.keys: dict[str, Key] = {**DEFAULT_KEYS, **(keys or {})}
+
+    def connect(self, host: str, port: int, session: aiohttp.ClientSession, **kwargs: Any) -> DspHttpDevice:
+        return DspHttpDevice(host, session, keys=self.keys, port=port, **kwargs)
+
+
+async def identify(host: str, port: int, session: aiohttp.ClientSession) -> DeviceIdentity:
+    """What the device at this address is: one ``/dsp/state``.
+
+    From firmware 20.06 the state carries ``model`` and ``api``. A device without ``model`` that answers with the
+    DSP Preamp's keys is a DSP Preamp (CONFIRM, see ``_DSP_PREAMP_KEYS``). Anything else is not a device this
+    protocol knows: DeviceBadReplyError.
+    """
+    raw = await _Http(host, session, port=port)._get("/dsp/state")
+    if "model" in raw:
+        if not isinstance(raw["model"], str) or not raw["model"]:
+            raise DeviceBadReplyError(f"{host}: the state's model is not a name")
+        model, reported = raw["model"], True
+    elif all(k in raw for k in _DSP_PREAMP_KEYS):
+        model, reported = _DSP_PREAMP_MODEL, False
+    else:
+        raise DeviceBadReplyError(f"{host}: the state names no model and is not a DSP Preamp's")
+    return DeviceIdentity(
+        model=model,
+        product=_product(raw),
+        reported=reported,
+        api=_api(raw, host),
+        device_id=str(raw.get("id", "")),
+        firmware=str(raw.get("fr", "")),
+    )

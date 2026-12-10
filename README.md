@@ -1,0 +1,171 @@
+# Starpoint Labs for Home Assistant
+
+A Home Assistant integration for Starpoint Labs products. It talks to each device directly on your local network:
+no cloud, no account. Today it supports one product, the **DSP Preamp** (firmware 20.04 or later); more will be
+added to this same integration.
+
+Version 0.2.0. Tested with Home Assistant 2026.2.3.
+
+## Installing
+
+### From the Marketplace (Home Assistant 2026.11 and later)
+
+1. Go to **Settings** > **Marketplace**.
+2. In the upper-right corner, select **Add from link**.
+3. Under **GitHub link**, enter `https://github.com/starpointLabs/starpoint-labs-ha` and select **Add**. If the
+   Marketplace asks for the type, choose **Integration** and select **Add** again.
+4. Select **Starpoint Labs** in the list to open its page, then **Install**, check the version, and **Install**.
+5. If the Marketplace says a restart is needed, restart Home Assistant (the repair under **Settings** > **System**
+   > **Repairs** can do it).
+
+The Marketplace needs a connection to GitHub to add a repository by link, and asks for it when you add one.
+Later versions show up under **Settings** > **Updates**.
+
+### With HACS (Home Assistant before 2026.11)
+
+1. Open **HACS**, select the three dots in the upper-right corner, then **Custom repositories**.
+2. Enter `https://github.com/starpointLabs/starpoint-labs-ha`, choose the type **Integration**, and select
+   **Add**.
+3. Find **Starpoint Labs** in HACS, open it, and select **Download** (bottom right), then **Download** in the
+   dialog.
+4. Restart Home Assistant (**Settings** > **System** > the power button at the top right > **Restart Home
+   Assistant**).
+
+### By hand
+
+Copy the folder `custom_components/starpoint_labs` from this repository into your Home Assistant configuration
+folder, so that it ends up as `config/custom_components/starpoint_labs` (beside `configuration.yaml`; create
+`custom_components` if there is none). Then restart Home Assistant.
+
+Home Assistant writes one warning in its log that `starpoint_labs` is a custom integration it has not tested.
+That is expected for every custom integration.
+
+## Setting it up
+
+**Settings** > **Devices & services**. Either a **Discovered** card for the DSP Preamp is there (select **Add**,
+then **Submit**), or select **Add integration**, search for **Starpoint Labs**, and enter:
+
+- **Host:** `dsp-preamp.local`, or the preamp's IP address (your router's list of devices shows it). If the name
+  does not work on your installation, use the address.
+- **Port:** 80.
+
+The integration asks the device what it is, reads its firmware version, and adds it as one device. It refuses a
+device it does not support ("update the integration"), and a second entry for the same device.
+
+## The DSP Preamp's entities
+
+All on one device, **DSP Preamp** (manufacturer Starpoint Labs, model DSP Preamp (dsp-preamp), the firmware
+version, and a link to the preamp's own page; from firmware 20.06 also its serial number, the device's own ID).
+The names are those the preamp's earlier ESPHome firmware (v13.40) gave Home Assistant. A name you give the
+device in Home Assistant is kept.
+
+| Entity | Type | What it does |
+|---|---|---|
+| Master Volume | Number, −80 to +24 dB in 0.5 dB steps | Sets the volume. Setting it also unmutes, as on the preamp. Above the preamp's Max master gain (Settings > AUDIO on its page, 0 dB unless changed) the preamp keeps its maximum and the slider goes back to it |
+| Output Group 1 to 4 Trim | Number, −20 to +6 dB | The four output groups' level trims |
+| Standby | Switch | On = standby. Shows off while the preamp is shut down |
+| Shutdown | Switch | On = shut down (standby, then the DSP held in reset). Off powers the preamp on |
+| Mute | Switch | |
+| Output Group 1 to 4 Mute | Switch | |
+| Preset | Select, A or B | |
+| Output Group Mode | Select, Mode 1 to 4 | Recalls a mode of the active preset. Recalling a mode never stored stores the current setup into it (as the preamp's page does). Unknown when no mode is active |
+| SPDIF Input Sample Rate | Sensor (text) | As the front panel words it: "48 kHz · 24-bit", "No signal", "Locking..." |
+| Output Group Mode Name | Sensor (text) | The active mode's name, "None" when no mode is active |
+| Output Group 1 to 4 Name | Sensor (text, diagnostic) | Set the names on the preamp's page |
+| SPDIF Locked | Binary sensor | The S/PDIF input is locked to a signal |
+
+**What the entities show** is always what the preamp reports, read back after every command, never what was
+asked for. Changes made on the preamp's page, its front panel or its remote appear within about 3 seconds.
+
+**When the preamp does not answer** (it restarts after a firmware update, or it is powered off), its entities
+become unavailable and come back by themselves when it answers again. Home Assistant's log gets one line when it
+goes and one when it is back.
+
+**When the preamp is shut down** it still answers. The Shutdown switch stays usable (switch it off to power the
+preamp on). Every other control is refused with "The DSP Preamp is shut down. Switch Shutdown off to power it on
+first." The other entities keep showing their values.
+
+**After a firmware update that adds a control,** its entity appears once the integration is reloaded
+(**Settings** > **Devices & services** > **Starpoint Labs**, the device's **⋮** menu > **Reload**). Nothing
+appears or disappears in between.
+
+## Other Starpoint Labs products
+
+A later Starpoint Labs product that reports its model and interface version works without a new version of the
+integration: it gets the controls and readings it reports, under general names ("Volume", "Mute",
+"Group 1 Trim", "Input Signal"), on a device shown under the product's own name. A product that needs more than
+that, or reports an interface version newer than this integration knows, is refused with a request to update
+the integration.
+
+## What it does to the device
+
+Every 3 seconds it sends the preamp one small status request (about 80 bytes back, a few milliseconds of the
+preamp's time). It reads no meters, takes nothing from a web page open on the preamp, and does not wake the
+front panel. Only when that status says something changed does it read the full state (about 3.5 KB). A command
+is followed by both at once. It sends one request at a time.
+
+A command from Home Assistant (a new volume, a mute) is a user's action like any other: it lights the front
+panel and can show a short note on it, as a change from the preamp's page does.
+
+## Removing it
+
+1. **Settings** > **Devices & services** > **Starpoint Labs** > the three dots on the entry > **Delete**.
+2. Remove the integration itself: in the Marketplace or HACS, open **Starpoint Labs** and remove it from its
+   three-dots menu; or, if you copied it by hand, delete `config/custom_components/starpoint_labs`. Then restart
+   Home Assistant.
+
+## Moving from the earlier test version (`dsp_preamp`)
+
+An earlier test version of this integration was called **DSP Preamp** (domain `dsp_preamp`, version 0.1.0). The
+two are separate integrations; nothing is carried over. Before you install this one:
+
+1. **Settings** > **Devices & services** > **DSP Preamp** > the three dots on the entry > **Delete**.
+2. Delete the folder `config/custom_components/dsp_preamp`.
+3. Restart Home Assistant, then install and set up Starpoint Labs as above.
+
+The new entities get the same entity IDs as before (`number.dsp_preamp_master_volume` and so on), because the
+device is still called "DSP Preamp"; automations and dashboards that used them keep working, and history, which
+Home Assistant keeps by entity ID, continues.
+
+## Beside the preamp's earlier ESPHome firmware
+
+If Home Assistant still has an ESPHome device named "DSP Preamp" (the preamp's earlier v13.40 firmware), its
+entities already hold IDs such as `number.dsp_preamp_master_volume`, and this integration's entities get the
+same IDs with `_2` added. Both show the same names, which is easy to mix up.
+
+- **While both are in use:** rename one device (its device page > the pencil), for example the new one to
+  "DSP Preamp REV A".
+- **When the ESPHome device is retired:** delete it (**Settings** > **Devices & services** > **ESPHome**), then
+  rename this integration's device back to "DSP Preamp" and let Home Assistant rename its entity IDs. They lose
+  their `_2`, and automations, scripts and dashboards that used the old IDs work with the new preamp. Check each
+  ID afterwards; rename any that kept its `_2` on the entity's settings page.
+
+## Known limits
+
+- Up to firmware 20.05 the DSP Preamp announces itself without a device ID, so two preamps on one network are
+  told apart by the address each was added with. From firmware 20.06 each one reports its own ID.
+- No password: the preamp has none.
+- No push updates: changes made elsewhere show within the 3-second poll.
+
+## For developers
+
+Python 3.13. The tests use Home Assistant's test plugin (`pytest-homeassistant-custom-component`, Home
+Assistant 2026.2.3):
+
+```
+python -m venv .venv
+.venv/bin/python -m pip install -r requirements_test.txt
+.venv/bin/python -m pytest -o pythonpath=.
+```
+
+On Windows a few test-only stand-ins are needed; see [tests/README.md](tests/README.md). `tests/fake_preamp.py`
+is a fake DSP Preamp for the tests, and runs on its own to try the integration without a preamp
+(`python tests/fake_preamp.py --host 0.0.0.0 --port 8080`).
+
+How the integration is built for more than one product (each function defined once, a product's entry as
+data, the device interface), how a product is added, the functions set down for later, and the DSP Preamp's
+interface entity by entity: [docs/interface.md](docs/interface.md).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

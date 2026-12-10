@@ -1,0 +1,7 @@
+# Test tools, installed only in .venv (Python 3.13). Home Assistant's own test plugin:
+#   .venv\Scripts\python -m pip install uv
+#   .venv\Scripts\python -m uv pip install --python .venv\Scripts\python.exe --override overrides.txt -r requirements_test.txt
+# pytest-homeassistant-custom-component 0.13.316 is the last for Python 3.13 and pins homeassistant 2026.2.3.
+# overrides.txt lifts its lru-dict 1.3.0 pin: 1.3.0 has no Windows wheel for Python 3.13 and no compiler is here.
+pytest-homeassistant-custom-component==0.13.316
+ruff

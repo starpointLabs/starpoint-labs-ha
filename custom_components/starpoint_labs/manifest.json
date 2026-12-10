@@ -1,0 +1,22 @@
+{
+  "domain": "starpoint_labs",
+  "name": "Starpoint Labs",
+  "codeowners": ["@starpointLabs"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/starpointLabs/starpoint-labs-ha",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/starpointLabs/starpoint-labs-ha/issues",
+  "requirements": [],
+  "version": "0.2.0",
+  "zeroconf": [
+    {
+      "type": "_http._tcp.local.",
+      "name": "dsp preamp*"
+    },
+    {
+      "type": "_starpoint-labs._tcp.local."
+    }
+  ]
+}

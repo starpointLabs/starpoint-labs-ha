@@ -1,0 +1,66 @@
+{
+  "entity": {
+    "number": {
+      "volume": {
+        "default": "mdi:volume-high"
+      },
+      "master_volume": {
+        "default": "mdi:volume-high"
+      },
+      "group_trim": {
+        "default": "mdi:tune-vertical"
+      },
+      "output_group_trim": {
+        "default": "mdi:tune-vertical"
+      }
+    },
+    "select": {
+      "preset": {
+        "default": "mdi:alpha-a-box-outline"
+      },
+      "mode": {
+        "default": "mdi:playlist-music"
+      },
+      "output_group_mode": {
+        "default": "mdi:playlist-music"
+      }
+    },
+    "sensor": {
+      "input_format": {
+        "default": "mdi:waveform"
+      },
+      "spdif_input_sample_rate": {
+        "default": "mdi:waveform"
+      },
+      "mode_name": {
+        "default": "mdi:label-outline"
+      },
+      "output_group_mode_name": {
+        "default": "mdi:label-outline"
+      },
+      "group_name": {
+        "default": "mdi:label-outline"
+      },
+      "output_group_name": {
+        "default": "mdi:label-outline"
+      }
+    },
+    "switch": {
+      "standby": {
+        "default": "mdi:power-standby"
+      },
+      "shutdown": {
+        "default": "mdi:power"
+      },
+      "mute": {
+        "default": "mdi:volume-off"
+      },
+      "group_mute": {
+        "default": "mdi:speaker-off"
+      },
+      "output_group_mute": {
+        "default": "mdi:speaker-off"
+      }
+    }
+  }
+}

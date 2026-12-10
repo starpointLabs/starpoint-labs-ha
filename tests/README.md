@@ -1,0 +1,37 @@
+# Tests
+
+Run: `.venv\Scripts\python -m pytest` (about 20 s).
+
+| File | Covers |
+|---|---|
+| `test_fake_preamp.py` | The fake preamp answers as a real board did (recorded replies) and as docs/interface.md says |
+| `test_dsp_http.py` | The dsp-http protocol: identifying a device, reading each function, every command's exact request, a model's own keys, reserved IDs, errors, one request at a time, the retry; no Home Assistant in the protocol, the functions, the registry and the device interface |
+| `test_config_flow.py` | Good host, wrong host, not a device, an unknown model taken or refused ("update the integration"), an `api` too new (flow and set-up), a preamp with and without `model`, core not started, already set up, discovery (with and without TXT records), set-up retry |
+| `test_entities.py` | The DSP Preamp as 0.1.0 showed it (a fixed list: entity IDs, names, values, icons, categories, ranges, units), the unique IDs, every command, unavailable and back, refused, shut down, polling cost |
+| `test_product_line.py` | Replies that lack something give no entity; an unknown model on the defaults; the test-only second model (`second_model.py`) as a data-only entry; reserved IDs refused; no entity class for one product; the device's name, model, model ID and serial number; no `/dsp/` outside the protocol module; the old domain gone |
+| `test_diagnostics_and_texts.py` | Diagnostics redacted, every function's text present, the version in one place |
+
+## Home Assistant's test plugin on Windows
+
+`pytest-homeassistant-custom-component` 0.13.316 (Home Assistant 2026.2.3, the last for Python 3.13) is
+built for Linux. Three things make it run on Windows, all test-only:
+
+- `tests/windows_shims/fcntl.py` and `resource.py`: stand-ins for two Unix modules that Home Assistant's
+  `runner.py` imports for its lock file and open-file limit, which tests never use. On the path through
+  `pythonpath` in `pyproject.toml`.
+- `tests/conftest.py`: the plugin blocks socket creation, but asyncio's event loop on Windows needs a socket
+  pair; creation is allowed again, while the plugin's other guard (connections only to 127.0.0.1) stays.
+- `overrides.txt`: `lru-dict` 1.4.1 in place of the pinned 1.3.0, which has no Windows wheel for
+  Python 3.13 (no C compiler here).
+
+On Linux none of this is needed and the shims are never imported (`fcntl` and `resource` exist there).
+
+## The fake preamp
+
+`fake_preamp.py`, built from `recorded/20.04/` (a real board, read only) and `docs/interface.md`. It keeps state
+(two presets, groups, modes, power), and can be slow (`delay`), answer 503 (`CORE_NOT_STARTED`), send HTML
+(`BAD_REPLY`), drop (`DROP`, `drop_next`) or hang (`HANG`) a request, carry out standby and shutdown a moment
+later (`power_delay`), go away and come back (`go_away()`, `come_back()`), and report `model` and `api` as
+firmware 20.06 will (`report_model=True`), report a product name (`product=`), and change each state or status
+reply before it goes (`edit_state`, `edit_status`: a reply without the mode list, with two groups, without the
+input keys).

@@ -1,0 +1,130 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Starpoint Labs",
+        "description": "The device's host name or address on your network.",
+        "data": {
+          "host": "Host",
+          "port": "Port"
+        },
+        "data_description": {
+          "host": "dsp-preamp.local for a DSP Preamp, or the device's IP address if the name does not work.",
+          "port": "80. Another port only for a test device."
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Starpoint Labs device found",
+        "description": "A {model} answers at {host} ({name}), firmware {firmware}. Add it to Home Assistant?"
+      }
+    },
+    "error": {
+      "cannot_connect": "Nothing answers at this address. Check the name or address, and that the device is on.",
+      "busy": "The device answers, but cannot serve requests yet. A DSP Preamp answers this way while its control core has not started (its manual bring-up mode): start it, then try again.",
+      "not_a_device": "Something answers at this address, but not as a Starpoint Labs device does.",
+      "unsupported": "This device ({model}) needs a newer version of the integration: update Starpoint Labs, then try again."
+    },
+    "abort": {
+      "already_configured": "This device is already set up.",
+      "not_a_device": "The device found does not answer as a Starpoint Labs device does.",
+      "unsupported": "The device found ({model}) needs a newer version of the integration: update Starpoint Labs."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "input_signal": {
+        "name": "Input Signal"
+      },
+      "spdif_locked": {
+        "name": "SPDIF Locked"
+      }
+    },
+    "number": {
+      "volume": {
+        "name": "Volume"
+      },
+      "group_trim": {
+        "name": "Group {n} Trim"
+      },
+      "master_volume": {
+        "name": "Master Volume"
+      },
+      "output_group_trim": {
+        "name": "Output Group {n} Trim"
+      }
+    },
+    "select": {
+      "preset": {
+        "name": "Preset",
+        "state": {
+          "A": "A",
+          "B": "B"
+        }
+      },
+      "mode": {
+        "name": "Mode"
+      },
+      "output_group_mode": {
+        "name": "Output Group Mode"
+      }
+    },
+    "sensor": {
+      "group_name": {
+        "name": "Group {n} Name"
+      },
+      "mode_name": {
+        "name": "Mode Name"
+      },
+      "input_format": {
+        "name": "Input Format"
+      },
+      "output_group_name": {
+        "name": "Output Group {n} Name"
+      },
+      "output_group_mode_name": {
+        "name": "Output Group Mode Name"
+      },
+      "spdif_input_sample_rate": {
+        "name": "SPDIF Input Sample Rate"
+      }
+    },
+    "switch": {
+      "mute": {
+        "name": "Mute"
+      },
+      "standby": {
+        "name": "Standby"
+      },
+      "shutdown": {
+        "name": "Shutdown"
+      },
+      "group_mute": {
+        "name": "Group {n} Mute"
+      },
+      "output_group_mute": {
+        "name": "Output Group {n} Mute"
+      }
+    }
+  },
+  "exceptions": {
+    "offline": {
+      "message": "The {name} does not answer. It may be restarting or powered off."
+    },
+    "busy": {
+      "message": "The {name} answers, but cannot serve requests now."
+    },
+    "bad_reply": {
+      "message": "The {name} sent a reply that could not be read: {error}"
+    },
+    "shut_down": {
+      "message": "The {name} is shut down. Switch Shutdown off to power it on first."
+    },
+    "refused": {
+      "message": "The {name} refused the command ({reason})."
+    },
+    "unsupported": {
+      "message": "This device ({model}) needs a newer version of the integration: update Starpoint Labs."
+    }
+  }
+}
