@@ -6,7 +6,16 @@ added to this same integration.
 
 Tested with Home Assistant 2026.2.3.
 
-## What's new in 0.3.0
+## What's new in 0.3.1
+
+- **Waiting on the preamp is sturdier.** After an unexpected error it falls back to polling and tries again,
+  instead of stopping until the entry is reloaded; and a change is never shown over a newer one.
+- **Another unit at the same address** (a second preamp with the same name, or a replacement) is no longer read
+  or controlled as yours: the entities become unavailable, and a notice under **Repairs** says why.
+- **Diagnostics** leave out the codes learned from your remote, and say whether the preamp is waited on or
+  polled, and why.
+
+## New in 0.3.0
 
 - **Changes show at once.** A change made on the preamp's own page, its front panel or its remote now shows in
   Home Assistant at once with firmware 20.08 and later. With older firmware it shows within about 3 seconds, as
@@ -172,6 +181,9 @@ same IDs with `_2` added. Both show the same names, which is easy to mix up.
 
 - Up to firmware 20.05 the DSP Preamp announces itself without a device ID, so two preamps on one network are
   told apart by the address each was added with. From firmware 20.06 each one reports its own ID.
+- Two preamps share the name `dsp-preamp.local`, and it can pass from one to the other. With more than one, add
+  each from its discovery card or by its IP address. An entry added by the name stops, with a notice, when the
+  name leads to the other unit; a command sent in the moment before it notices can reach that unit once.
 - No password: the preamp has none.
 - Firmware before 20.08 cannot tell the integration about a change, so changes made elsewhere show within the
   3-second poll. Update the firmware to see them at once.
