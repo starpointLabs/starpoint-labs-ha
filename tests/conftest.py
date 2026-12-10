@@ -26,6 +26,14 @@ if sys.platform == "win32":
 
 
 @pytest.fixture(autouse=True)
+def local_sockets(socket_enabled):
+    """Every test talks to a fake device on 127.0.0.1 that it starts itself. Home Assistant's test plugin blocks
+    creating sockets unless a test asks for them, as its own HTTP tests do (``socket_enabled``); its other guard
+    stays: connections only to 127.0.0.1."""
+    return
+
+
+@pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Let Home Assistant load custom_components/starpoint_labs in every test."""
     return
