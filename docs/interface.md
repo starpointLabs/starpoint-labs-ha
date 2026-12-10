@@ -176,9 +176,23 @@ Every unit starts with the same host name and instance name. The preamp's mDNS s
 - **Discovered units** are each known by the `id` record, set up by address, and followed to a new address: two
   units are two cards and two entries, whatever their names.
 - **An entry added by hand with the name `dsp-preamp.local`** follows the name, not the device. If a second unit
-  with a higher address joins, the name passes to it, and the entry would then read and command the other unit;
-  the integration does not notice this today. With more than one unit, add each from its discovery card or by its
-  address, not by the shared name.
+  with a higher address joins, the name passes to it. With more than one unit, add each from its discovery card
+  or by its address, not by the shared name.
+- **Another unit at an entry's address** (0.3.1 on). Once an entry has a device ID (its unique ID, from firmware
+  20.06), a unit whose state reports another ID is not the entry's device: what it says is not taken in, nothing
+  is sent to it (a command fails with "another unit answers"), the entities are unavailable, and a notice in
+  Repairs names the last four characters of both IDs. The notice goes when the entry's unit answers again, and
+  with the entry. An entry made before the firmware reported IDs (its unique ID is the host) is not checked, and
+  takes the ID at its next set-up, as before.
+- **When it is noticed.** The ID is in `/dsp/state`, which is read anyway: at set-up, after the device was away,
+  and whenever `r` differs from the last state seen; the check costs no request. A unit unplugged and another
+  plugged in is away for a moment, so the next answer is read whole. The name passing to another unit while both
+  run is noticed at the first status from it (its `r` is not the last one seen): at the next poll, or with push
+  when the wait held on the first unit ends (25 s at most). A command sent in that gap reaches the other unit
+  once; its own read then finds the other ID. While the other unit answers, its state is read again only when
+  its `r` changes.
+- **Discovery** offers a unit with another `id` as a new device, even when an entry added by name now leads to
+  its address; the entry is left as it is.
 
 ## 5. What the preamp answers, by state
 

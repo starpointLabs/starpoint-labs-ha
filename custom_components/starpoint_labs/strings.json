@@ -107,6 +107,10 @@
     "newer_api": {
       "title": "{name} needs a newer Starpoint Labs integration",
       "description": "{name} now uses version {api} of its interface, after a firmware update. This version of the Starpoint Labs integration knows version {known} at most, so the device's entities are unavailable.\n\nUpdate Starpoint Labs (Settings > Marketplace, or HACS), then restart Home Assistant. This notice goes by itself once the integration knows the device's interface, or when the device is removed."
+    },
+    "another_device": {
+      "title": "{name}: another unit answers at its address",
+      "description": "{name} was set up for the unit whose device ID ends in {expected}. The unit that answers at its address now reports an ID ending in {found}: another unit, for example a second one with the same name, or a replacement. So that the other unit is not shown or controlled by mistake, the entities are unavailable and no command is sent.\n\nIf the unit was replaced, remove this device and add the new one. If two units share one name (dsp-preamp.local), add each one from its discovery card or by its IP address, not by the shared name.\n\nThis notice goes by itself when the unit ending in {expected} answers again, or when the device is removed."
     }
   },
   "exceptions": {
@@ -127,6 +131,9 @@
     },
     "unsupported": {
       "message": "This device ({model}) needs a newer version of the integration: update Starpoint Labs."
+    },
+    "another_device": {
+      "message": "Another unit answers for {name} (device ID ending in {found}, not {expected}): nothing is sent to it."
     }
   }
 }

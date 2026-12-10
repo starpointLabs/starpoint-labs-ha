@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -55,6 +56,8 @@ DEFAULT_TIMEOUT = 5.0  # s; the device answers in milliseconds when it answers a
 
 # The device ID is the Ethernet MAC (and the licence's subject); "lic" holds it again.
 PRIVATE_KEYS = frozenset({"id", "lic"})
+# Its form: 12 hex digits (docs/interface.md, section 4); an entry's unique ID is stored lowercased.
+DEVICE_ID = re.compile(r"[0-9A-Fa-f]{12}")
 
 
 def _product(raw: Mapping[str, Any]) -> str | None:
@@ -361,6 +364,10 @@ class DspHttp:
 
     def connect(self, host: str, port: int, session: aiohttp.ClientSession, **kwargs: Any) -> DspHttpDevice:
         return DspHttpDevice(host, session, keys=self.keys, port=port, **kwargs)
+
+    @staticmethod
+    def is_device_id(text: str) -> bool:
+        return DEVICE_ID.fullmatch(text) is not None
 
 
 async def identify(host: str, port: int, session: aiohttp.ClientSession) -> DeviceIdentity:

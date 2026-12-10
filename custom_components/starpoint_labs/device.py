@@ -48,6 +48,16 @@ class DeviceNoPushError(DeviceError):
     """The device does not offer waiting for a change (firmware without it): it is polled."""
 
 
+class AnotherDeviceError(DeviceError):
+    """The unit that answers at the entry's address reports another device ID than the entry's: it is not the
+    entry's device (two units with one name, or a unit replaced). Nothing it says is taken in, nothing is sent."""
+
+    def __init__(self, expected: str, found: str) -> None:
+        super().__init__(f"another device answers: ID ...{found[-4:]}, not ...{expected[-4:]}")
+        self.expected = expected  # the entry's device ID
+        self.found = found  # the ID the unit reports
+
+
 class DeviceUnsupportedError(DeviceError):
     """The device needs a newer version of the integration: its interface version is newer than this one knows,
     or it names a model or protocol this version cannot serve."""
@@ -158,3 +168,7 @@ class DeviceProtocol(Protocol):
     name: str  # "dsp-http"
 
     def connect(self, host: str, port: int, session: aiohttp.ClientSession) -> Device: ...
+
+    def is_device_id(self, text: str) -> bool:
+        """Whether a text has the form of a device ID on this protocol: an entry's unique ID is one once the
+        firmware reported it, and a host name or address before."""

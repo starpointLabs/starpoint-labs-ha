@@ -12,7 +12,13 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import CONF_MODEL, CONF_PROTOCOL, DEFAULT_PORT, DOMAIN
-from .coordinator import RuntimeData, StarpointConfigEntry, StarpointCoordinator, newer_api_issue_id
+from .coordinator import (
+    RuntimeData,
+    StarpointConfigEntry,
+    StarpointCoordinator,
+    another_device_issue_id,
+    newer_api_issue_id,
+)
 from .entity import build_entities
 from .models import resolve
 
@@ -34,6 +40,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: StarpointConfigEntry) ->
     coordinator = StarpointCoordinator(hass, entry, device, model)
     await coordinator.async_config_entry_first_refresh()
     coordinator.async_api_known()  # a notice from before (a newer interface) is settled: this version knows it
+    coordinator.async_device_known()  # and one of another unit answering: the entry's own answered
     entry.runtime_data = RuntimeData(coordinator, model, build_entities(coordinator))
 
     _adopt_device_id(hass, entry, coordinator)
@@ -51,8 +58,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: StarpointConfigEntry) -
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: StarpointConfigEntry) -> None:
-    """The entry removed: its Repairs notice goes with it."""
+    """The entry removed: its Repairs notices go with it."""
     ir.async_delete_issue(hass, DOMAIN, newer_api_issue_id(entry.entry_id))
+    ir.async_delete_issue(hass, DOMAIN, another_device_issue_id(entry.entry_id))
 
 
 def _adopt_device_id(hass: HomeAssistant, entry: StarpointConfigEntry, coordinator: StarpointCoordinator) -> None:
@@ -63,8 +71,8 @@ def _adopt_device_id(hass: HomeAssistant, entry: StarpointConfigEntry, coordinat
     Ethernet MAC from firmware 20.06 (seen on 20.08); until then the unique ID is the host as entered.
     """
     device_id = coordinator.data.state.device_id.lower()
-    if not device_id or entry.unique_id == device_id:
-        return
+    if not device_id or entry.unique_id == device_id or coordinator.stored_device_id is not None:
+        return  # an entry with a device ID keeps it: another ID is another unit (coordinator._check_device)
     for other in hass.config_entries.async_entries(DOMAIN):
         if other.entry_id != entry.entry_id and other.unique_id == device_id:
             _LOGGER.warning(

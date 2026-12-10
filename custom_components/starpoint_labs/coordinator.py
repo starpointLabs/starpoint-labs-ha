@@ -35,6 +35,7 @@ from .const import (
     SETTLE_TRIES,
 )
 from .device import (
+    AnotherDeviceError,
     Command,
     Device,
     DeviceBadReplyError,
@@ -87,6 +88,11 @@ def newer_api_issue_id(entry_id: str) -> str:
     return f"newer_api_{entry_id}"
 
 
+def another_device_issue_id(entry_id: str) -> str:
+    """The Repairs notice for another unit answering at the entry's address: one per entry."""
+    return f"another_device_{entry_id}"
+
+
 class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
     """Keeps one device's data: waited on when the device offers it, else polled."""
 
@@ -104,6 +110,8 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self.device = device
         self.model = model
         self.state_reads = 0  # how many times the full state was read (diagnostics)
+        # The last state of a unit that is not the entry's, while it answers at the address (else None)
+        self._another: DeviceReading | None = None
         # Push
         self.waiting = False  # a wait is out or its answer is being taken in: the regular poll is off
         self.wait_ends: Counter[str] = Counter()  # how each wait ended (diagnostics)
@@ -131,14 +139,66 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         return {"name": self.shown_name}
 
     async def _with_state(self, prev: DeviceData | None, status: DeviceReading, force_state: bool) -> DeviceData:
-        """The status with the state it belongs to: read again when the revision is not the last one seen."""
+        """The status with the state it belongs to: read again when the revision is not the last one seen.
+
+        While another unit answers (``_another``), its state is read again only when its revision changed (or the
+        device was away): the check of the device ID costs no request of its own."""
+        another = self._another
+        if another is not None:
+            if not (force_state or self._force_state) and status.revision == another.revision:
+                raise self._another_error(another)
+            force_state = True
         if force_state or self._force_state or prev is None or status.revision != prev.state.revision:
             state = await self.device.read_state()
             self.state_reads += 1
             self._force_state = False
+            self._check_device(state)
         else:
             state = prev.state
         return DeviceData.of(state, status)
+
+    # ------------------------------------------------------------------------------------ another unit
+    @property
+    def stored_device_id(self) -> str | None:
+        """The entry's device ID: its unique ID, when that is a device ID (the firmware reported one when the entry
+        was made, or since). None for an entry made before (its unique ID is the host): not checked."""
+        unique_id = self.config_entry.unique_id
+        if unique_id and self.model.protocol.is_device_id(unique_id):
+            return unique_id.lower()
+        return None
+
+    def _another_error(self, state: DeviceReading) -> AnotherDeviceError:
+        return AnotherDeviceError(self.stored_device_id or "", state.device_id.lower())
+
+    def _check_device(self, state: DeviceReading) -> None:
+        """Every state read: a unit that reports another device ID than the entry's is not the entry's device
+        (raises AnotherDeviceError, with a notice in Repairs). The entry's device again: the notice goes."""
+        expected = self.stored_device_id
+        found = state.device_id.lower()
+        if expected and found and found != expected:
+            self._another = state
+            err = self._another_error(state)
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                another_device_issue_id(self.config_entry.entry_id),
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="another_device",
+                translation_placeholders=self._another_names(err),
+            )
+            raise err
+        if self._another is not None:
+            self._another = None
+            self.async_device_known()
+
+    def _another_names(self, err: AnotherDeviceError) -> dict[str, str]:
+        return {"name": self.config_entry.title, "expected": err.expected[-4:].upper(), "found": err.found[-4:].upper()}
+
+    @callback
+    def async_device_known(self) -> None:
+        """The entry's own device answers (at set-up, or again after another unit): its notice goes."""
+        ir.async_delete_issue(self.hass, DOMAIN, another_device_issue_id(self.config_entry.entry_id))
 
     async def _read(self, prev: DeviceData | None, force_state: bool = False) -> DeviceData:
         status = await self.device.read_status()
@@ -193,6 +253,12 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
             raise ConfigEntryError(
                 translation_domain=DOMAIN, translation_key="unsupported", translation_placeholders={"model": err.model}
             ) from err
+        except AnotherDeviceError as err:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="another_device",
+                translation_placeholders=self._another_names(err),
+            ) from err
         except DeviceOfflineError as err:
             self._was_away()
             raise UpdateFailed(
@@ -221,6 +287,12 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         while its reply waited (``_reading``): the reply is dropped, and nothing is read for it.
         """
         async with self._reading:
+            if self._another is not None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="another_device",
+                    translation_placeholders=self._another_names(self._another_error(self._another)),
+                )
             data = await self._command(command, settled)
         if data is None:
             # The command went through; the next poll or wait shows the result (or the device going away).
@@ -270,11 +342,12 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
     @property
     def push_offered(self) -> bool:
         """The device can be waited on: its protocol has waiting, its last state gave the longest hold and its
-        status a tag, and it has not answered that it has no waiting."""
+        status a tag, it has not answered that it has no waiting, and no other unit answers in its place."""
         data = self.data
         return (
             isinstance(self.device, WaitingDevice)
             and not self._no_push
+            and self._another is None
             and data is not None
             and data.state.hold is not None
             and data.status.token is not None
@@ -433,7 +506,7 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 if not self._shutdown_requested and (new != self.data or not self.last_update_success):
                     self.async_set_updated_data(new)
                 return 0.0
-        except DeviceUnsupportedError:
+        except (DeviceUnsupportedError, AnotherDeviceError):
             self._poll()
             await self.async_request_refresh()  # the poll shows it (and its notice)
             return PUSH_RETRY

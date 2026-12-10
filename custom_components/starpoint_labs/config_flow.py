@@ -108,11 +108,18 @@ class StarpointConfigFlow(ConfigFlow, domain=DOMAIN):
         status = await device.read_status()
         return model, protocol, DeviceData.of(state, status)
 
-    async def _same_device_configured(self, host: str, port: int) -> bool:
+    async def _same_device_configured(self, host: str, port: int, found: tuple[Model, str, DeviceData]) -> bool:
+        """Whether an entry leads to the same address. Not an entry with a device ID other than this device's:
+        that is another unit, even where the two share a name (docs/interface.md, section 4)."""
         mine = await _addresses(host, port)
         if not mine:
             return False
+        model, _protocol, data = found
+        device_id = data.state.device_id.lower()
         for entry in self._async_current_entries(include_ignore=False):
+            other = (entry.unique_id or "").lower()
+            if device_id and other != device_id and model.protocol.is_device_id(other):
+                continue
             theirs = await _addresses(entry.data[CONF_HOST], entry.data.get(CONF_PORT, DEFAULT_PORT))
             if mine & theirs:
                 return True
@@ -145,7 +152,7 @@ class StarpointConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 await self.async_set_unique_id(_unique_id(found[2], host, port))
                 self._abort_if_unique_id_configured()
-                if await self._same_device_configured(host, port):
+                if await self._same_device_configured(host, port, found):
                     return self.async_abort(reason="already_configured")
                 return self._entry(found, host, host, port)
         schema = vol.Schema(
@@ -203,7 +210,7 @@ class StarpointConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(_unique_id(found[2], name, port))
             self._update_ip_of_configured(address)
             self._abort_if_unique_id_configured()
-        if await self._same_device_configured(address, port):
+        if await self._same_device_configured(address, port, found):
             return self.async_abort(reason="already_configured")
         self._host, self._port, self._name, self._found = address, port, name, found
         self.context["title_placeholders"] = {"name": f"{self._shown()} ({name})"}
