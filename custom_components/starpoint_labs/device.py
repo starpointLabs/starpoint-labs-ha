@@ -52,9 +52,11 @@ class DeviceUnsupportedError(DeviceError):
     """The device needs a newer version of the integration: its interface version is newer than this one knows,
     or it names a model or protocol this version cannot serve."""
 
-    def __init__(self, model: str, message: str) -> None:
+    def __init__(self, model: str, message: str, api: int | None = None, known: int | None = None) -> None:
         super().__init__(message)
         self.model = model
+        self.api = api  # the device's interface version, when that is why (else None)
+        self.known = known  # the newest this version of the integration knows
 
 
 @dataclass(frozen=True)

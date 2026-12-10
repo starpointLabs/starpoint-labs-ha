@@ -10,6 +10,7 @@ Run: `.venv\Scripts\python -m pytest` (about 20 s).
 | `test_entities.py` | The DSP Preamp as 0.1.0 showed it (a fixed list: entity IDs, names, values, icons, categories, ranges, units), the unique IDs, every command, unavailable and back, refused, shut down, polling cost |
 | `test_product_line.py` | Replies that lack something give no entity; an unknown model on the defaults; the test-only second model (`second_model.py`) as a data-only entry; reserved IDs refused; no entity class for one product; the device's name, model, model ID and serial number; no `/dsp/` outside the protocol module; the old domain gone |
 | `test_push.py` | Waiting on a 20.08 device: changes shown at once, every ending of a wait (`wa` 0 to 4, 404, 503, 500, a bad reply, no answer, the connection ending), the poll as the fallback and back, availability, a command read once, the waiting connection closed on unload, reload and stop, older firmware polled as before, diagnostics. The fake holds a wait for under a second |
+| `test_repairs.py` | The Repairs notice for a newer `api` seen while an entry runs, by the poll and by a wait: its texts and placeholders; it goes when the device is back on a known `api`, with a newer integration, and with the entry; it stays over an unload and a refused set-up |
 | `test_diagnostics_and_texts.py` | Diagnostics redacted, every function's text present, the version in one place |
 
 ## Home Assistant's test plugin on Windows

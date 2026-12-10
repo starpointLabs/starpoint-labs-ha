@@ -254,7 +254,9 @@ waiting for a change, which makes the integration wait in place of polling) and 
 in the config flow and at the set-up of an existing entry; an unknown model that reports no `api`; in
 discovery, a `proto` the integration does not have. A device with no `model` that answers with the DSP
 Preamp's keys (`og`, `md`, `mv`, `fr`) is a DSP Preamp (firmware before 20.06, which reports no `model`);
-anything else is not a Starpoint Labs device.
+anything else is not a Starpoint Labs device. A newer `api` seen while an entry runs (a firmware update under it) makes its
+entities unavailable and puts a notice in Repairs (0.3.0 on) that names the device and says to update the
+integration; the notice goes once the integration knows that `api`, or when the entry is removed.
 
 **The device in Home Assistant:**
 

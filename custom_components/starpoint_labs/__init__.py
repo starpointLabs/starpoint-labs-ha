@@ -8,10 +8,11 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import CONF_MODEL, CONF_PROTOCOL, DEFAULT_PORT, DOMAIN
-from .coordinator import RuntimeData, StarpointConfigEntry, StarpointCoordinator
+from .coordinator import RuntimeData, StarpointConfigEntry, StarpointCoordinator, newer_api_issue_id
 from .entity import build_entities
 from .models import resolve
 
@@ -32,6 +33,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: StarpointConfigEntry) ->
     )
     coordinator = StarpointCoordinator(hass, entry, device, model)
     await coordinator.async_config_entry_first_refresh()
+    coordinator.async_api_known()  # a notice from before (a newer interface) is settled: this version knows it
     entry.runtime_data = RuntimeData(coordinator, model, build_entities(coordinator))
 
     _adopt_device_id(hass, entry, coordinator)
@@ -46,6 +48,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: StarpointConfigEntry) -
     # First the waiting connection: a wait left open keeps one of the device's places for waits until it times out
     await entry.runtime_data.coordinator.async_stop_push()
     return await hass.config_entries.async_unload_platforms(entry, list(entry.runtime_data.entities))
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: StarpointConfigEntry) -> None:
+    """The entry removed: its Repairs notice goes with it."""
+    ir.async_delete_issue(hass, DOMAIN, newer_api_issue_id(entry.entry_id))
 
 
 def _adopt_device_id(hass: HomeAssistant, entry: StarpointConfigEntry, coordinator: StarpointCoordinator) -> None:

@@ -103,6 +103,12 @@
       }
     }
   },
+  "issues": {
+    "newer_api": {
+      "title": "{name} needs a newer Starpoint Labs integration",
+      "description": "{name} now uses version {api} of its interface, after a firmware update. This version of the Starpoint Labs integration knows version {known} at most, so the device's entities are unavailable.\n\nUpdate Starpoint Labs (Settings > Marketplace, or HACS), then restart Home Assistant. This notice goes by itself once the integration knows the device's interface, or when the device is removed."
+    }
+  },
   "exceptions": {
     "offline": {
       "message": "The {name} does not answer. It may be restarting or powered off."

@@ -275,6 +275,8 @@ class DspHttpDevice(_Http):
             raise DeviceUnsupportedError(
                 _product(raw) or model or _DSP_PREAMP_MODEL,
                 f"{self.host}: interface version {api}, this integration knows {API}",
+                api=api,
+                known=API,
             )
         if "fr" not in raw:
             raise DeviceBadReplyError(f"{self.host}: the state has no firmware version")

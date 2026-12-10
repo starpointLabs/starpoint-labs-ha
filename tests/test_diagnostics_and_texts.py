@@ -54,7 +54,7 @@ def test_every_translation_key_in_code_has_a_text() -> None:
     assert entity_keys == {f.name for f in shown}  # no text for a function that is not there
     code = "".join(p.read_text(encoding="utf-8") for p in COMPONENT.rglob("*.py"))
     for key in re.findall(r'translation_key="([a-z_]+)"', code):
-        assert key in strings["exceptions"], key
+        assert key in strings["exceptions"] or key in strings["issues"], key
     icons = json.loads((COMPONENT / "icons.json").read_text(encoding="utf-8"))
     icon_keys = {k for platform in icons["entity"].values() for k in platform}
     assert icon_keys <= entity_keys

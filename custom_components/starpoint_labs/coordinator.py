@@ -20,6 +20,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -70,6 +71,11 @@ class DeviceData:
     @property
     def product(self) -> str | None:
         return self.state.product
+
+
+def newer_api_issue_id(entry_id: str) -> str:
+    """The Repairs notice for a device whose interface is newer than this integration knows: one per entry."""
+    return f"newer_api_{entry_id}"
 
 
 class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
@@ -126,10 +132,44 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self._force_state = True
         self._no_push = False
 
+    @property
+    def _issue_id(self) -> str:
+        return newer_api_issue_id(self.config_entry.entry_id)
+
+    @callback
+    def _newer_api_seen(self, err: DeviceUnsupportedError) -> None:
+        """The device reports an interface version newer than this integration knows, while the entry runs (a
+        firmware update under it): a notice in Repairs to update the integration. Kept across restarts; removed
+        by ``async_api_known`` once the integration knows that version, or with the entry (``async_remove_entry``:
+        Home Assistant 2026.2.3 cannot tie an issue to an entry)."""
+        if err.api is None:
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._issue_id,
+            is_fixable=False,
+            is_persistent=True,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="newer_api",
+            translation_placeholders={
+                "name": self.config_entry.title,
+                "api": str(err.api),
+                "known": str(err.known),
+            },
+        )
+
+    @callback
+    def async_api_known(self) -> None:
+        """The device's interface version is one this integration knows (at set-up, or after a refresh that
+        follows the notice): the notice goes."""
+        ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
+
     async def _async_update_data(self) -> DeviceData:
         try:
-            return await self._read(self.data)
+            data = await self._read(self.data)
         except DeviceUnsupportedError as err:
+            self._newer_api_seen(err)
             raise ConfigEntryError(
                 translation_domain=DOMAIN, translation_key="unsupported", translation_placeholders={"model": err.model}
             ) from err
@@ -149,6 +189,9 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 translation_key="bad_reply",
                 translation_placeholders={**self._names, "error": str(err)},
             ) from err
+        if self.data is not None and not self.last_update_success:
+            self.async_api_known()  # back from a failure, perhaps the newer version: known again
+        return data
 
     async def async_command(self, command: Command, settled: Callable[[DeviceData], bool] | None = None) -> None:
         """Send a command, then read the state again so entities show what the device has, not what was asked.
