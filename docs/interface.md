@@ -1,25 +1,30 @@
 # The preamp's HTTP interface, as the integration uses it
 
-Written 2026-12-09 for integration 0.1.0 and updated for 0.2.0. What the DSP Preamp's firmware 20.04 does on
-its `/dsp/` interface, and what each entity was under the preamp's earlier ESPHome firmware (v13.40), whose
-names and behaviour the integration keeps.
+Written 2026-12-09 for integration 0.1.0, updated for 0.2.0 and for 0.3.0. What the DSP Preamp's firmware does
+on its `/dsp/` interface (20.04 to 20.08), and what each entity was under the preamp's earlier ESPHome firmware
+(v13.40), whose names and behaviour the integration keeps.
 
-The real replies recorded from board 1 (20.04, read only) are in `tests/recorded/20.04/`.
+Real replies recorded from board 1, read only, are in `tests/recorded/20.04/` and `tests/recorded/20.08/`.
 
-## 0. The three requests
+## 0. The requests
 
 | Request | Reply |
 |---|---|
-| `GET /dsp/state` | The whole state of the active preset, JSON, about 3.5 KB on board 1 today (up to about 7 KB with every part built). Keys on 20.04: `r rs a mv mu xm dm sb sd nr fr fv fb id dl g gm n vw og md so clip mg mf src cp cps lim c x` |
-| `GET /dsp/poll/<page>` | Status and the meters of one page of the web page. With page 9: `{"r":…,"nr":0,"rs":0,"sb":0,"sd":0,"k":0,"s":"No signal","m":[],"pi":50}` (80 bytes) |
+| `GET /dsp/state` | The whole state of the active preset, JSON, about 3.7 KB on board 1 (up to about 7 KB with every part built). Keys on 20.08: `r rs a mv mu xm dm sb sd nr model product api fr fv fb id dl g gm n vw og md so fp ir clip mg mf src cp cps lim c x w ws`. Added since 20.04: `model`, `product`, `api` (20.06), `fp`, `ir` (the front panel's and the remote's settings), `w`, `ws` (20.08) |
+| `GET /dsp/poll/<page>` | Status and the meters of one page of the web page. With page 9 on 20.08: `{"r":…,"nr":0,"rs":0,"sb":0,"sd":0,"k":0,"s":"No signal","m":[],"pi":50,"w":"5e1f0a03-1"}` (97 bytes; 80 before 20.08, without `w`) |
 | `GET /dsp/set/<commands>` | `{"r":<revision>}`, or an error (section 5) |
+| `GET /dsp/wait/<tag>` | From 20.08: held until the status changes or 25 s pass, then the page-9 status with `"wa"` (section 9). Older firmware: 404 |
 
 Commands are `key:value` pairs separated by commas. The path is percent-decoded once and `+` becomes a space,
 so a value never needs encoding for the keys the integration sends (digits, `-`, `.`).
 
-**`r`** is the preamp's revision counter, a 32-bit number that starts anywhere (741176497 on board 1) and is
-bumped on every settings change from any side (page, front panel, remote, a command), and by the power and
-DSP-reset transitions. Only equality means anything.
+**`r`** is the preamp's revision counter, a 32-bit number that starts anywhere at each start of the firmware
+and is bumped on every settings change from any side (page, front panel, remote, a command), and by the power
+and DSP-reset transitions. Only equality means anything.
+
+**`w`** (20.08 on) is the status's tag, a short text that changes whenever a key of the page-9 status changes
+(section 9). It is compared whole, never read apart. `ws` is the longest time a held request is held, in seconds
+(25).
 
 ## 1. The 21 entities
 
@@ -88,27 +93,33 @@ above; only the default shown names are generic. The DSP Preamp's registry entry
   a while, and hands over the meter peaks, the compressor and limiter readings and the clip bits for it, so a
   second reader would steal them from an open web page.
 - **Any other page (the integration uses 9) does none of that:** no meters read or taken (`"m":[]`), no clip
-  bits. It touches no client marks.
-- A poll that comes more than 1 s after the last poll of any kind first clears the meter peaks and clip bits.
-  With no page open that is harmless (nobody sees them). With a page open it never happens (the page polls
-  every 50 ms). The one case it touches: a page whose tab was hidden and comes back within 1 s of the
-  integration's poll keeps one stale meter frame instead of starting clean. Request 1 in section 6 removes it.
+  bits, no client marks. From 20.06 it also leaves the page's own timing alone: only a poll of pages 0 to 8
+  clears the meter peaks when the page has not asked for a second. (On 20.05 and older a page-9 poll could clear
+  them, which mattered only to a page whose tab came back within 1 s of it.)
 - It does **not** bump `r`, so it does not wake the front panel and puts no note on it.
-- It builds an 80-byte reply. Measured on board 1: 2 to 16 ms per request, a new connection each time.
+- The reply is the status part only: `r`, `nr`, `rs`, `sb`, `sd`, `k`, `s`, then `m` (empty) and `pi`, and from
+  20.08 `w`. Two keys appear at its start only while they apply: `"ld":1` while the DSP program loads (`2`: the
+  load failed), `"fwu":1` while a firmware upload is announced. Measured on board 1: 2 to 20 ms per request.
 
 **So the cheap request with no effect is `GET /dsp/poll/9`.** It carries everything that changes without
 bumping `r`: `s` and `k` (the S/PDIF status, read by the preamp once a second without a revision change), and
 `sb`, `sd`, `rs`.
 
+### `/dsp/wait/<tag>` (20.08 on)
+
+Changes nothing and sets nothing off: the preamp compares the tag and holds the request, or answers it at once.
+Section 9 has the whole behaviour.
+
 ### `/dsp/state`
 
-Builds the JSON and changes nothing. Cost: about 3.5 KB, during which the preamp's main loop waits; measured
-6.4 ms per request. Asked for only when `r` changed.
+Builds the JSON and changes nothing. Cost: about 3.7 KB, during which the preamp's main loop waits; measured
+6 ms on 20.04, up to 25 ms on 20.08 with two requests held. Asked for only when `r` changed. From 20.08 the tag `w` in it is taken before the
+state is built, so a change made while it is built makes the next held request answer at once.
 
 ### `/dsp/set/…`
 
-Any accepted change bumps `r`. On the front panel (not built in 20.04) that redraws the screen and, with "wake
-on app" on, lights it; the group trim and mute, preset and mode commands also put a note on it. v13.40 did the
+Any accepted change bumps `r`. On the front panel (from 20.05) that redraws the screen and, with "wake on app"
+on, lights it; the group trim and mute, preset and mode commands also put a note on it. v13.40 did the
 same for Home Assistant's changes. This is a user's action, so it is expected; the integration sends a command
 only when a user or an automation asks for one.
 
@@ -171,31 +182,40 @@ Every unit starts with the same host name and instance name. The preamp's mDNS s
 
 ## 5. What the preamp answers, by state
 
-| State | `/dsp/state`, `/dsp/poll/9` | `/dsp/set/…` |
-|---|---|---|
-| Restarting (firmware update, crash, power) | No connection: refused or timed out, for a few seconds (2.5 s measured for a planned restart) | the same |
-| Core not started (manual run mode, or early in start-up) | **503** `{"err":"core not started"}` | 503, the same |
-| DSP in reset or loading (`rs:1`, `ld:1`) | Answers; values are the stored settings | Taken (stored, written to the DSP after its restore) |
-| Standby (`sb:1, sd:0`) | Answers | Taken, all keys (master, mute, groups, preset, mode, `standby:0`) |
-| Shut down (`sb:1, sd:1`; `rs:1` once the DSP is held in reset) | Answers. `s` and `k` keep their last values: the status read stops while the DSP is in reset | **409** `{"err":"shutdown"}` for everything except `shutdown:0` |
-| A bad key or value | | **400** `{"err":"bad"}` |
-| Unknown path | **404** `{"err":"not found"}` | |
-| Service lock (keys behind the service password; the integration sends none) | | 403 / 429, sent by 20.05 and older with the status line `500 Internal Server Error` and the body `{"err":"svc"}` / `{"err":"svcwait"}` |
+| State | `/dsp/state`, `/dsp/poll/9` | `/dsp/set/…` | `/dsp/wait/<tag>` (20.08 on) |
+|---|---|---|---|
+| Restarting (firmware update, crash, power) | No connection: refused or timed out, for a few seconds (2.4 to 2.5 s measured for a planned restart) | the same | the same. A request held when a planned restart begins is answered first with `"wa":4` (section 9) |
+| A firmware upload under way (announced with `"fwu":1`) | The server takes nothing else until the upload ends (about 20 s): requests wait or time out | the same | Held requests answer `"wa":1` with `"fwu":1` when it is announced, `"wa":4` before the restart |
+| Core not started (manual run mode, or early in start-up) | **503** `{"err":"core not started"}` | 503, the same | 503, the same; nothing is held |
+| DSP in reset or loading (`rs:1`, `ld:1`) | Answers; values are the stored settings | Taken (stored, written to the DSP after its restore) | Held as usual |
+| Standby (`sb:1, sd:0`) | Answers | Taken, all keys (master, mute, groups, preset, mode, `standby:0`) | Held as usual |
+| Shut down (`sb:1, sd:1`; `rs:1` once the DSP is held in reset) | Answers. `s` and `k` keep their last values: the status read stops while the DSP is in reset | **409** `{"err":"shutdown"}` for everything except `shutdown:0` | Held as usual |
+| A bad key or value | | **400** `{"err":"bad"}` | |
+| Unknown path | **404** `{"err":"not found"}` | | 404 on 20.07 and older |
+| Service lock (keys behind the service password; the integration sends none) | | **403** `{"err":"svc"}` / **429** `{"err":"svcwait"}` (20.05 and older send both with the status line `500 Internal Server Error`) | |
+| No memory for a reply | | | **500** `{"err":"no memory"}` |
 
 Replies are sent in one piece with `Content-Length`, `Cache-Control: no-store`; the connection stays open
-(HTTP/1.1). The server answers one request at a time, closes the least recently used connection when it needs a
-socket, and logs any `/dsp/` request that takes 300 ms or more.
+(HTTP/1.1). The server answers **one request at a time, except the requests it holds** (`/dsp/wait`, at most
+two in all, for every client together). It has 7 connections for everyone; when it needs one it closes the least
+recently used idle connection, not a held one. It logs any `/dsp/` request that takes 300 ms or more.
 
-## 6. What the firmware could add
+## 6. What the firmware added for the integration, and what is still open
 
-1. **Page 9 as a status-only poll** written down as the integration's (or a `GET /dsp/rev` with the same 80
-   bytes), and the meter clearing of section 2 left to pages 0 to 8.
-2. **A device ID in every build:** `id` filled from the Ethernet MAC even without the licence (planned for
-   20.06).
-3. **mDNS:** TXT records with the device ID and firmware version, on a service of its own (planned for 20.06 as
-   `_starpoint-labs._tcp`). And a host name that differs between units, or a rule for two units.
-4. **Push** (later): a long-poll or an event stream for `r` would replace the polling.
-5. **A password:** when the interface gets one, how it is sent; the integration has one place for it.
+Built:
+
+1. **Page 9 as a status-only poll** (20.06): it sets nothing off (section 2).
+2. **A device ID in every build** (20.06): `id`, the Ethernet MAC.
+3. **mDNS with TXT records** (20.06): the device ID, the model, the product, the firmware version, the protocol
+   and the interface version, on `_starpoint-labs._tcp` and `_http._tcp` (section 4).
+4. **`model`, `product`, `api`** in the state (20.06).
+5. **The real status lines for the service lock**, 403 and 429 (20.06).
+6. **Push** (20.08): the held request of section 9.
+
+Still open:
+
+1. **A host name that differs between units.** Today the mDNS settles a clash by renaming one unit (section 4).
+2. **A password:** when the interface gets one, how it is sent; the integration has one place for it.
 
 ## 7. Adding a product
 
@@ -251,7 +271,7 @@ overwritten. The device ID stays out of the diagnostics download (it is redacted
 
 Set down by the owner on 2026-12-09 so that their IDs never have to change. **Names and meanings only:** no
 entity class, no text, no key and no command for any of them until a firmware reports one; each then becomes a
-prompt of its own. The registry and the protocol refuse these IDs for any other use (`RESERVED` in
+change of its own. The registry and the protocol refuse these IDs for any other use (`RESERVED` in
 `functions.py`). Meters are not on the list and are not to be added: one reading every 3 s is useless, and
 reading faster competes with the device's own page.
 
@@ -285,3 +305,83 @@ reading faster competes with the device's own page.
 | `trigger_output` | switch | The trigger output |
 | `media_player` | media player | One entity for the device: volume, mute, source and standby from the functions above, with play, pause, next, previous and what is playing |
 | `firmware_update` | update | The installed version, and installing a newer one |
+
+## 9. Push: the held request (firmware 20.08 on)
+
+`GET /dsp/wait/<tag>` asks the preamp to answer when its status is no longer the one the tag names. It changes
+nothing in the preamp.
+
+### Whether the device has it
+
+- `/dsp/state` has `"ws":25` (the longest hold, in seconds) and `"w":"<tag>"`. **No `ws`: no held requests**;
+  poll as before.
+- `/dsp/poll/9` has `"w"` too.
+- `api` stays 1: only keys were added.
+- Firmware 20.07 and older answer `/dsp/wait/...` with **404** `{"err":"not found"}`.
+
+### The tag
+
+- A text of up to 31 characters (today a start code and a count, `"5e1f0a03-1"`). **Compared whole, never read
+  apart.**
+- It changes when any of these keys of the page-9 status changes: `r` (any setting, from anywhere), `nr` (the
+  network player's counter), `rs` (DSP in reset), `sb` (standby), `sd` (shut down), `k` (the input's lock), `s`
+  (the input's status text), and `ld` and `fwu` when present. The meters (`m`) and the page's poll interval
+  (`pi`) are left out.
+- It never survives a restart of the firmware: a tag from before a restart is never the present one.
+- `/dsp/poll/9`, `/dsp/state` and `/dsp/wait` give the same tag for the same moment.
+
+### The request
+
+`GET /dsp/wait/<tag>`, with the `w` from `/dsp/poll/9`, `/dsp/state` or the last `/dsp/wait` reply. Anything from
+`?` or `#` on is ignored. The answer comes:
+
+- **at once**, when the tag is not the present one (also when it is missing, empty or longer than 31
+  characters);
+- **as soon as the status changes**, when it is the present one;
+- **after 25 s**, when nothing changed.
+
+### The reply
+
+`HTTP/1.1 200 OK` with `Content-Type: application/json`, `Content-Length` and `Cache-Control: no-store`. The
+connection stays open, except after `"wa":4`, which adds `Connection: close`. The body is exactly the page-9
+status at that moment, with `"wa"` as its last key:
+
+```
+{"r":699656540,"nr":0,"rs":0,"sb":0,"sd":0,"k":0,"s":"No signal","m":[],"pi":50,"w":"5e1f0a03-5","wa":2}
+```
+
+| `wa` | How the answer came | What a client does |
+|---|---|---|
+| 0 | At once: the tag sent was not the present one | Read what it needs (`/dsp/state` when `r` differs from the last it saw), then wait with the new `w` |
+| 1 | The status changed while held | The same as 0 |
+| 2 | 25 s passed and nothing changed (the same `w`) | Wait again with the same `w` |
+| 3 | Not held: two are held already, by any clients | Poll `/dsp/poll/9` for a while, then try to wait again |
+| 4 | The preamp is about to restart (an update, a planned restart, a stuck main loop) | **Close the connection itself:** the preamp restarts about 0.1 s later and sends no close. It is away for a few seconds, then answers 503 until it has started, then any old tag is answered at once |
+
+Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and try again); **500**
+`{"err":"no memory"}` (try again later).
+
+### Timing and limits
+
+- **Held for 25 s** at most (`ws`); measured 25.02 to 25.03 s. A client's own time limit should be above it, by
+  10 s or more.
+- **Two held at once,** for every client together. One more is answered at once with `wa` 3, never refused or
+  queued. The preamp's own web page does not hold one: it polls.
+- **After a change:** a command through `/dsp/set/` reaches the held requests right after that request (5 to
+  24 ms measured); any other change (the knob, the remote, standby from the panel, the input's status) after the
+  preamp's next pass, 12 to 85 ms measured.
+- **The connection** may be used for the next `/dsp/wait`. The server has 7 connections for everyone: two held
+  leave five for the page, Home Assistant's other requests and the rest.
+- **A client that goes away without closing** keeps one of the two places until its request's 25 s are up. A
+  client must close its waiting connection when it no longer wants the answer.
+
+### Every ending, as a held request sees it
+
+| Event | What a held request sees |
+|---|---|
+| Any setting changed, standby, wake, shut down, power on | `wa` 1, with the new status. Standby and shut down keep the web server running, so waiting goes on there |
+| A firmware upload announced by the page | `wa` 1 with `"fwu":1` |
+| The upload's restart, a planned restart, a stuck-loop restart | `wa` 4 with `Connection: close`, sent before the network goes down; then no connection for some seconds, then 503 until the device has started, then any old tag is answered at once |
+| A power cut, a crash, the network lost | The connection ends or times out with no reply. On reconnecting, an old tag is answered at once if the device restarted |
+| Too many connections | Nothing: idle connections are closed, not a held one |
+| Core not started | 503 at once; nothing is held |
