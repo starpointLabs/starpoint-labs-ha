@@ -23,7 +23,12 @@ SCAN_INTERVAL: Final = timedelta(seconds=3)
 PUSH_MARGIN: Final = 10.0  # s
 # After a wait ended other than with an answer (the device busy, a reply not understood, the connection lost or
 # timed out, the device restarting), the device is polled for this long before the integration waits again.
+# Each pause here is longer than SCAN_INTERVAL: a wait stops the poll, so the poll runs between two tries only then.
 PUSH_RETRY: Final = 10.0  # s
+# After an error nobody expected (a fault in the integration, not an answer of the device's), the pause before the
+# next try doubles from PUSH_RETRY with each one in a row, up to this: a fault that repeats costs one try every
+# few minutes, not one every 10 s. The poll runs meanwhile, so the entities follow the device all the same.
+PUSH_UNEXPECTED_MAX: Final = 300.0  # s
 # The device held as many waits as it can for other clients ("no room"): polled for this long, then asked again.
 # Longer than the device's 25 s hold, so a place held by another client has been answered at least once by then.
 PUSH_NO_ROOM: Final = 30.0  # s

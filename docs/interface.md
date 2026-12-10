@@ -409,6 +409,7 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
    | 503, 500 | Polls for 10 s, then waits again |
    | The connection ends, or 35 s with no answer | Polls at once (the poll decides whether the device is there), for 10 s, then waits again |
    | A reply that is not a wait's (no `wa` or no `w`; or answered at once with the very tag sent) | Polls for 10 s, then waits again |
+   | An error nobody expected (a fault in the integration, not an answer of the device's) | Logged with its traceback the first time its kind is seen, counted; polls for 10 s, doubled with each one in a row up to 5 min, then waits again. The waiting task never ends by an error; should it end all the same, the poll is switched on |
 
 5. **A command** reads the state itself, as before. A wait answered for that same change finds the state read
    already and reads it no second time (the two take turns).

@@ -24,7 +24,16 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN, PUSH_MARGIN, PUSH_NO_ROOM, PUSH_RETRY, SCAN_INTERVAL, SETTLE_DELAY, SETTLE_TRIES
+from .const import (
+    DOMAIN,
+    PUSH_MARGIN,
+    PUSH_NO_ROOM,
+    PUSH_RETRY,
+    PUSH_UNEXPECTED_MAX,
+    SCAN_INTERVAL,
+    SETTLE_DELAY,
+    SETTLE_TRIES,
+)
 from .device import (
     Command,
     Device,
@@ -103,6 +112,11 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self._reading = asyncio.Lock()  # a command's read, or a wait's: one at a time, so one change is read once
         self._waiter: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()  # the data changed: the waiting task looks again whether it can wait
+        # Errors nobody expected while waiting: the last one's kind (diagnostics), how many in a row (the pause
+        # grows), and the kinds logged already with their traceback (each once)
+        self.last_unexpected: str | None = None
+        self._unexpected_in_a_row = 0
+        self._unexpected_logged: set[str] = set()
 
     @property
     def shown_name(self) -> str:
@@ -274,6 +288,27 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self._waiter = asyncio.get_running_loop().create_task(
             self._wait_loop(), name=f"{DOMAIN} {self.device.host} wait"
         )
+        self._waiter.add_done_callback(self._waiter_done)
+
+    @callback
+    def _waiter_done(self, task: asyncio.Task[None]) -> None:
+        """The waiting task ended. Stopped on purpose (unload, reload, Home Assistant stopping): nothing to do.
+        Otherwise it ended by a fault that its own catch did not hold: the poll is switched on, so the entities
+        follow the device and show when it goes away. The poll is never off while no task is waiting."""
+        if task is not self._waiter:
+            return  # async_stop_push took it out first
+        self._waiter = None
+        if task.cancelled():
+            _LOGGER.warning("%s: the waiting task was cancelled; the device is polled from now on", self.device.host)
+        else:
+            err = task.exception()
+            self.last_unexpected = type(err).__name__ if err is not None else "ended"
+            _LOGGER.error(
+                "%s: the waiting task ended; the device is polled from now on",
+                self.device.host,
+                exc_info=(type(err), err, err.__traceback__) if err is not None else None,
+            )
+        self._poll()
 
     async def _on_stop(self, _event: Event) -> None:
         await self.async_stop_push()
@@ -306,23 +341,51 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self._async_unsub_refresh()
 
     async def _wait_loop(self) -> None:
+        """Wait, take the answer in, wait again; poll whenever waiting is not possible. Never ends by an error:
+        whatever is raised (but a cancel, which is how it is stopped) is logged, the poll comes back, and waiting
+        is tried again after a pause."""
         delay = 0.0
         while True:
-            if delay:
-                self._poll()
-                await asyncio.sleep(delay)
-                delay = 0.0
-            if not (self.last_update_success and self.push_offered):
-                self._poll()
-                self._wake.clear()
-                await self._wake.wait()  # the next refresh that changes something
-                continue
-            delay = await self._wait_once()
+            try:
+                if delay:
+                    self._poll()
+                    await asyncio.sleep(delay)
+                    delay = 0.0
+                if not (self.last_update_success and self.push_offered):
+                    self._poll()
+                    self._wake.clear()
+                    await self._wake.wait()  # the next refresh that changes something
+                    continue
+                delay = await self._wait_once()
+                self._unexpected_in_a_row = 0
+            except Exception as err:  # the task must go on, whatever went wrong
+                delay = self._unexpected(err)
+
+    def _unexpected(self, err: Exception) -> float:
+        """An error nobody expected, while waiting or taking an answer in: logged with its traceback the first time
+        its kind is seen (a fault that repeats does not fill the log), counted, the poll switched on. Returns the
+        pause before the next try: PUSH_RETRY, doubled with each one in a row up to PUSH_UNEXPECTED_MAX."""
+        kind = type(err).__name__
+        self.wait_ends["unexpected"] += 1
+        self.last_unexpected = kind
+        self._unexpected_in_a_row += 1
+        if kind not in self._unexpected_logged:
+            self._unexpected_logged.add(kind)
+            _LOGGER.error(
+                "%s: unexpected error while waiting on the device; it is polled meanwhile, and waited on again later",
+                self.device.host,
+                exc_info=err,
+            )
+        else:
+            _LOGGER.debug("%s: unexpected error while waiting again (%s)", self.device.host, kind)
+        self._poll()
+        return min(PUSH_RETRY * 2 ** (self._unexpected_in_a_row - 1), PUSH_UNEXPECTED_MAX)
 
     async def _wait_once(self) -> float:
         """One wait and what follows it. Returns 0 to wait again at once, else how many seconds to poll first."""
         data = self.data
-        assert data.state.hold is not None and data.status.token is not None
+        if data is None or data.state.hold is None or data.status.token is None:
+            return 0.0  # no waiting offered at this moment: the loop polls until it is
         self._no_poll()
         try:
             change = await self.device.wait_for_change(data.status.token, data.state.hold + PUSH_MARGIN)
