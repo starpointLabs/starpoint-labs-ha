@@ -4,7 +4,20 @@ A Home Assistant integration for Starpoint Labs products. It talks to each devic
 no cloud, no account. Today it supports one product, the **DSP Preamp** (firmware 20.04 or later); more will be
 added to this same integration.
 
-Version 0.2.0. Tested with Home Assistant 2026.2.3.
+Tested with Home Assistant 2026.2.3.
+
+## What's new in 0.3.0
+
+- **Changes show at once.** A change made on the preamp's own page, its front panel or its remote now shows in
+  Home Assistant at once with firmware 20.08 and later. With older firmware it shows within about 3 seconds, as
+  before.
+- **A notice when the integration needs updating.** If a firmware update gives the preamp an interface this
+  version of the integration does not know, its entities become unavailable (as before) and a notice under
+  **Settings** > **System** > **Repairs** names the device and says to update the integration.
+- **The Starpoint Labs icon and logo** on the integration's pages (Home Assistant 2026.3 and later).
+
+Nothing else changes: the same device, entities, names and entity IDs. Update it in the Marketplace or HACS and
+restart Home Assistant when asked.
 
 ## Installing
 
@@ -75,7 +88,8 @@ device in Home Assistant is kept.
 | SPDIF Locked | Binary sensor | The S/PDIF input is locked to a signal |
 
 **What the entities show** is always what the preamp reports, read back after every command, never what was
-asked for. Changes made on the preamp's page, its front panel or its remote appear within about 3 seconds.
+asked for. Changes made on the preamp's page, its front panel or its remote appear at once with firmware 20.08
+and later, and within about 3 seconds with older firmware.
 
 **When the preamp does not answer** (it restarts after a firmware update, or it is powered off), its entities
 become unavailable and come back by themselves when it answers again. Home Assistant's log gets one line when it
@@ -84,6 +98,11 @@ goes and one when it is back.
 **When the preamp is shut down** it still answers. The Shutdown switch stays usable (switch it off to power the
 preamp on). Every other control is refused with "The DSP Preamp is shut down. Switch Shutdown off to power it on
 first." The other entities keep showing their values.
+
+**After a firmware update that the integration does not know yet** (the preamp reports a newer version of its
+interface), the entities become unavailable and **Settings** > **System** > **Repairs** shows a notice naming the
+device: update the integration, then restart Home Assistant. The notice goes by itself once the integration
+knows the preamp's interface, or when the device is removed.
 
 **After a firmware update that adds a control,** its entity appears once the integration is reloaded
 (**Settings** > **Devices & services** > **Starpoint Labs**, the device's **⋮** menu > **Reload**). Nothing
@@ -99,10 +118,19 @@ the integration.
 
 ## What it does to the device
 
-Every 3 seconds it sends the preamp one small status request (about 80 bytes back, a few milliseconds of the
-preamp's time). It reads no meters, takes nothing from a web page open on the preamp, and does not wake the
-front panel. Only when that status says something changed does it read the full state (about 3.5 KB). A command
-is followed by both at once. It sends one request at a time.
+**With firmware 20.08 and later** the integration keeps one request open at the preamp. The preamp answers it as
+soon as something changes, or after 25 seconds with nothing changed, and the integration sends the next one.
+Only when something changed does it read the full state (about 3.5 KB). If waiting does not work for a while
+(the preamp is restarting, or already has as many requests open as it takes), the integration polls as below
+and goes back to waiting when it can.
+
+**With older firmware** it sends the preamp one small status request every 3 seconds (about 80 bytes back, a
+few milliseconds of the preamp's time), and reads the full state only when that status says something changed.
+
+A command is followed by a read of the full state at once. The integration has at most two connections to the
+preamp at a time: the one waiting, and one for a command or a read. It reads no meters, takes nothing from a web
+page open on the preamp, and does not wake the front panel. When Home Assistant stops, or the entry is reloaded
+or deleted, it closes its waiting connection.
 
 A command from Home Assistant (a new volume, a mute) is a user's action like any other: it lights the front
 panel and can show a short note on it, as a change from the preamp's page does.
@@ -145,7 +173,8 @@ same IDs with `_2` added. Both show the same names, which is easy to mix up.
 - Up to firmware 20.05 the DSP Preamp announces itself without a device ID, so two preamps on one network are
   told apart by the address each was added with. From firmware 20.06 each one reports its own ID.
 - No password: the preamp has none.
-- No push updates: changes made elsewhere show within the 3-second poll.
+- Firmware before 20.08 cannot tell the integration about a change, so changes made elsewhere show within the
+  3-second poll. Update the firmware to see them at once.
 
 ## For developers
 

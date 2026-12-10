@@ -67,7 +67,7 @@ def test_manifest() -> None:
     manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["domain"] == "starpoint_labs"
     assert manifest["name"] == "Starpoint Labs"
-    assert manifest["version"] == "0.2.0"
+    assert manifest["version"] == "0.3.0"
     assert manifest["config_flow"] is True
     assert manifest["iot_class"] == "local_push"  # waits on the device; polls only as the fallback
     assert manifest["documentation"] == REPO
@@ -80,7 +80,7 @@ def test_manifest() -> None:
     # The version is written in the manifest only
     others = [p for p in COMPONENT.rglob("*") if p.is_file() and p.name != "manifest.json"]
     others.append(COMPONENT.parents[1] / "hacs.json")
-    assert not [p for p in others if "0.2.0" in p.read_text(encoding="utf-8", errors="ignore")]
+    assert not [p for p in others if "0.3.0" in p.read_text(encoding="utf-8", errors="ignore")]
 
 
 def test_hacs_json_and_brand_images() -> None:
