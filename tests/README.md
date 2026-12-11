@@ -14,6 +14,13 @@ Run: `.venv\Scripts\python -m pytest` (about a minute).
 | `test_player.py` | The source and the network player (firmware 20.17 on): older firmware keeps its 21 entities; 20.27 adds the source select and the media player (unique IDs, names, source list, features: no volume, mute, on or off); each player state, standby and shut down (off), the player stopping (unavailable); play never pauses and pause never plays, from every state and for Lyrion, UPnP and the radio, with a stale player read first, and the status read first when polled; stop, next, previous, seek, the radio's stations, the source both ways; refused commands (400, 409); the read rate (a playing track costs no `/dsp/np`, a track change one, a command one, or two when the player carries it out later); the second model with a source and no player, and with a player and no cover; diagnostics without the server's or the artwork's address |
 | `test_diagnostics_and_texts.py` | Diagnostics redacted, every function's text present, the version in one place |
 
+## On GitHub: two Home Assistant versions
+
+The workflow (`.github/workflows/validate.yml`) runs the same tests twice on Linux: on Home Assistant 2026.2.3 with
+Python 3.13 (`requirements_test.txt`, the lowest version the integration supports, as here), and on Home
+Assistant 2026.10.4 with Python 3.14 (`requirements_test_2026_10.txt`: `pytest-homeassistant-custom-component`
+0.13.375), the version the owner runs. The second runs on GitHub only: this PC has no Python 3.14.
+
 ## Home Assistant's test plugin on Windows
 
 `pytest-homeassistant-custom-component` 0.13.316 (Home Assistant 2026.2.3, the last for Python 3.13) is

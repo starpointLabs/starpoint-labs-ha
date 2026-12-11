@@ -24,7 +24,7 @@ jobs:
       - uses: home-assistant/actions/hassfest@master
 
   tests:
-    name: Tests (Python 3.13)
+    name: Tests (Home Assistant 2026.2.3, Python 3.13)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -35,5 +35,18 @@ jobs:
         run: python -m pip install -r requirements_test.txt
       # pyproject.toml puts tests/windows_shims on the path for Windows; on Linux the real fcntl and resource
       # must win, so the path is set to the repository root alone.
+      - name: Run the tests
+        run: python -m pytest -o pythonpath=.
+
+  tests-2026-10:
+    name: Tests (Home Assistant 2026.10, Python 3.14)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install the test requirements
+        run: python -m pip install -r requirements_test_2026_10.txt
       - name: Run the tests
         run: python -m pytest -o pythonpath=.
