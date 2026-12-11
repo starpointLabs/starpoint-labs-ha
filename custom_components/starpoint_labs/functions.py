@@ -72,7 +72,7 @@ CUSTOMISABLE = frozenset({"name", "min", "max", "step", "unit", "category", "opt
 
 # Set down for later products (owner, 2026-12-09): names and meanings in docs/interface.md, section 8. No entity,
 # text, key or command for any of them until a firmware reports one. Nothing else may use these IDs. ("source" was
-# here; it is a function from 0.4.0.)
+# here; it is a function now, with that meaning.)
 RESERVED = frozenset(
     {
         "output_level",

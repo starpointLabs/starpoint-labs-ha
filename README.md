@@ -4,9 +4,24 @@ A Home Assistant integration for Starpoint Labs products. It talks to each devic
 no cloud, no account. Today it supports one product, the **DSP Preamp** (firmware 20.04 or later); more will be
 added to this same integration.
 
-Tested with Home Assistant 2026.2.3.
+Tested with Home Assistant 2026.2.3 and 2026.10.4.
 
-## What's new in 0.3.1
+## What's new in 0.4.0
+
+- **The network player and the source,** for a DSP Preamp with firmware 20.17 or later (the firmware with Lyrion,
+  internet radio and a UPnP renderer). Two new entities:
+  - **Network Player** (a media player): what plays (title, artist, album, cover, position), and play, pause,
+    stop, next, previous, seek and the source. With the radio, next and previous change the station.
+  - **Source** (a select): S/PDIF or Network. It changes what plays through your loudspeakers.
+- The media player has **no volume, mute or power controls**, on purpose: the preamp's volume reaches +24 dB with
+  a loudspeaker behind it, and a "volume to 100 %" from an automation or a voice assistant must never mean that.
+  Use the Master Volume, Mute, Standby and Shutdown entities, as before. It is shown off while the preamp is in
+  standby or shut down.
+- Not in this version: browsing the library, playing a chosen album or station, the queue.
+- With firmware before 20.17 nothing changes: the same 21 entities. After updating the preamp's firmware, reload
+  the integration (or restart Home Assistant) to get the two new entities.
+
+## New in 0.3.1
 
 - **Waiting on the preamp is sturdier.** After an unexpected error it falls back to polling and tries again,
   instead of stopping until the entry is reloaded; and a change is never shown over a newer one.
@@ -95,6 +110,8 @@ device in Home Assistant is kept.
 | Output Group Mode Name | Sensor (text) | The active mode's name, "None" when no mode is active |
 | Output Group 1 to 4 Name | Sensor (text, diagnostic) | Set the names on the preamp's page |
 | SPDIF Locked | Binary sensor | The S/PDIF input is locked to a signal |
+| Source | Select, S/PDIF or Network | Firmware 20.17 and later. What the preamp plays: the S/PDIF input or its network player |
+| Network Player | Media player | Firmware 20.17 and later. Off in standby or shut down; else playing, paused, buffering or idle, with title, artist, album, length, position and cover (Home Assistant fetches the cover itself from your music server and shows it through its own image proxy). The attribute **Controlled by** says who plays: Lyrion, UPnP or Internet radio. Play, pause, stop, next, previous, seek (not on the radio) and the source. Play is sent only when the player is paused or idle, pause only when it plays: the preamp has one play/pause command, so this keeps play from ever pausing. No volume, mute, on or off |
 
 **What the entities show** is always what the preamp reports, read back after every command, never what was
 asked for. Changes made on the preamp's page, its front panel or its remote appear at once with firmware 20.08
@@ -136,7 +153,9 @@ and goes back to waiting when it can.
 **With older firmware** it sends the preamp one small status request every 3 seconds (about 80 bytes back, a
 few milliseconds of the preamp's time), and reads the full state only when that status says something changed.
 
-A command is followed by a read of the full state at once. The integration has at most two connections to the
+A command is followed by a read of the full state at once. **The network player** (firmware 20.17 and later) has
+a short reply of its own (about 300 bytes), read only when the preamp says the player changed (a new track, play,
+pause, a seek): a track playing for an hour costs nothing; Home Assistant counts its position on by itself. The integration has at most two connections to the
 preamp at a time: the one waiting, and one for a command or a read. It reads no meters, takes nothing from a web
 page open on the preamp, and does not wake the front panel. When Home Assistant stops, or the entry is reloaded
 or deleted, it closes its waiting connection.
@@ -191,7 +210,7 @@ same IDs with `_2` added. Both show the same names, which is easy to mix up.
 ## For developers
 
 Python 3.13. The tests use Home Assistant's test plugin (`pytest-homeassistant-custom-component`, Home
-Assistant 2026.2.3):
+Assistant 2026.2.3; on GitHub also 2026.10.4 with Python 3.14, `requirements_test_2026_10.txt`):
 
 ```
 python -m venv .venv
