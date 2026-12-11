@@ -1,10 +1,12 @@
 # The preamp's HTTP interface, as the integration uses it
 
-Written 2026-12-09 for integration 0.1.0, updated for 0.2.0 and for 0.3.0. What the DSP Preamp's firmware does
-on its `/dsp/` interface (20.04 to 20.08), and what each entity was under the preamp's earlier ESPHome firmware
-(v13.40), whose names and behaviour the integration keeps.
+Written 2026-12-09 for integration 0.1.0, updated for 0.2.0, 0.3.0 and 0.4.0. What the DSP Preamp's firmware
+does on its `/dsp/` interface (20.04 to 20.27), and what each entity was under the preamp's earlier ESPHome
+firmware (v13.40), whose names and behaviour the integration keeps. The source and the network player (section
+10) are new in 0.4.0: v13.40 had no such entities.
 
-Real replies recorded from board 1, read only, are in `tests/recorded/20.04/` and `tests/recorded/20.08/`.
+Real replies recorded from board 1, read only, are in `tests/recorded/20.04/`, `tests/recorded/20.08/` and
+`tests/recorded/20.27/`.
 
 ## 0. The requests
 
@@ -14,6 +16,7 @@ Real replies recorded from board 1, read only, are in `tests/recorded/20.04/` an
 | `GET /dsp/poll/<page>` | Status and the meters of one page of the web page. With page 9 on 20.08: `{"r":…,"nr":0,"rs":0,"sb":0,"sd":0,"k":0,"s":"No signal","m":[],"pi":50,"w":"5e1f0a03-1"}` (97 bytes; 80 before 20.08, without `w`) |
 | `GET /dsp/set/<commands>` | `{"r":<revision>}`, or an error (section 5) |
 | `GET /dsp/wait/<tag>` | From 20.08: held until the status changes or 25 s pass, then the page-9 status with `"wa"` (section 9). Older firmware: 404 |
+| `GET /dsp/np` | From 20.17: `{"nr":…,"src":{…}}`, the source and the network player alone, about 300 bytes (section 10). Older firmware: 404 |
 
 Commands are `key:value` pairs separated by commas. The path is percent-decoded once and `+` becomes a space,
 so a value never needs encoding for the keys the integration sends (digits, `-`, `.`).
@@ -54,8 +57,9 @@ Not offered, as decided: DSP Reset, Reload DSP Program, DSP I2C Polling.
 
 ### The functions behind them
 
-The integration knows twelve **functions**, each defined once with no product in it
-(`custom_components/starpoint_labs/functions.py`); the 21 entities are these twelve as the DSP Preamp shows them.
+The integration knows fourteen **functions**, each defined once with no product in it
+(`custom_components/starpoint_labs/functions.py`); the 21 entities are the first twelve as the DSP Preamp shows
+them, and `source` and `player` (0.4.0) are the two of section 10.
 A function's defaults (keys, command, range, step, unit, icon, category) are the DSP Preamp's, from the table
 above; only the default shown names are generic. The DSP Preamp's registry entry changes nothing but the names.
 
@@ -73,11 +77,14 @@ above; only the default shown names are generic. The DSP Preamp's registry entry
 | `mode_name` | sensor | Mode Name | Output Group Mode Name | state `md.n[md.a]`, `None` when none | none | `_mode_name` |
 | `input_signal` | binary sensor | Input Signal | SPDIF Locked | status `k` | none | `_input_signal` |
 | `input_format` | sensor | Input Format | SPDIF Input Sample Rate | status `s` | none | `_input_format` |
+| `source` | select (the model's source list) | Source | Source | state `src.s`, only with `src.p` (section 10) | `src:<0/1>` | `_source` |
+| `player` | media player | Player | Network Player | state `src.p`, then `/dsp/np` when `nr` moves (section 10) | `np:1`, `np:2`, `np:3`, `np:5`, `seek:<s>` | `_player` |
 
 - **Which a device gets:** a function's entity exists when the first state and status of a set-up carry its
   key; a numbered function once per item of its list (four groups on the DSP Preamp today); `mode` only when
-  `md.n` lists modes. Decided at each set-up of the entry: a firmware update that adds a key shows after the
-  integration is reloaded. The DSP Preamp on 20.04 and 20.05 gets exactly the 21.
+  `md.n` lists modes; `source` only when the model gives a source list. Decided at each set-up of the entry: a
+  firmware update that adds a key shows after the integration is reloaded. The DSP Preamp on 20.04 to 20.16 gets
+  exactly the 21; from 20.17 (the network player) also `source` and `player`, 23 in all.
 - **Unique IDs** (from 0.2.0, never to change): `<entry id>_<function>`, `<entry id>_<function>_<n>` for a
   numbered one. The shown names decide the entity IDs Home Assistant makes: `number.dsp_preamp_master_volume`,
   as 0.1.0 made them.
@@ -286,7 +293,10 @@ overwritten. The device ID stays out of the diagnostics download (it is redacted
 
 ## 8. Functions set down for later
 
-Set down by the owner on 2026-12-09 so that their IDs never have to change. **Names and meanings only:** no
+Set down by the owner on 2026-12-09 so that their IDs never have to change. `source` (a select: the input or
+source that plays) was on this list; from 0.4.0 it is a function (sections 1 and 10), with that meaning.
+`media_player` stays set down with its meaning (one entity with volume, mute, source and standby as well); the
+network player of 0.4.0 has no volume, mute or standby, so it is a function of its own, `player` (section 10). **Names and meanings only:** no
 entity class, no text, no key and no command for any of them until a firmware reports one; each then becomes a
 change of its own. The registry and the protocol refuse these IDs for any other use (`RESERVED` in
 `functions.py`). Meters are not on the list and are not to be added: one reading every 3 s is useless, and
@@ -294,7 +304,6 @@ reading faster competes with the device's own page.
 
 | Function | Entity type | Meaning |
 |---|---|---|
-| `source` | select | The input or source that plays |
 | `output_level`, per output | number | One output's level, dB |
 | `output_mute`, per output | switch | One output muted |
 | `volume_limit` | number | The highest volume the device allows, dB |
@@ -440,3 +449,137 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
    by count (with `unexpected`), the replies dropped, and the kind (class name) of the last error nobody
    expected. Nothing private: no address, no ID, no error text. The learned remote codes (`ir.k`) are given as
    their number only.
+
+## 10. The source and the network player (firmware 20.17 on; integration 0.4.0)
+
+From firmware 20.17 the DSP Preamp has a network player: Lyrion, internet radio, a UPnP renderer. 20.27 was read
+on board 1 for this section (recorded in `tests/recorded/20.27/`); the behaviour is from the firmware's source.
+v13.40 had no source or media player entity, so there is nothing of v13.40's to match.
+
+### Where they are
+
+`src` in `/dsp/state` (and in `/dsp/np`):
+
+```
+"src":{"s":1,"tone":0,"n":"44.1 kHz","p":{"c":"lms","ly":1,"dl":1,"ra":1,"ri":-1,"rv":1,"rm":"","pm":"","rw":"",
+"st":"Idle","sv":"192.0.2.145","f":"FLAC 44.1/16","t":"When Love Comes To Town","ar":"B.B. King",
+"al":"Live At The Apollo","cv":"47a4c547","au":"","hp":9000,"d":292.9,"e":170.2,"v":1,"lp":0}}
+```
+
+| Key | Type | What it is; what the integration does with it |
+|---|---|---|
+| `src.s` | 0, 1 | The source the DSP plays: 0 S/PDIF, 1 the network player. **The `source` select** |
+| `src.tone` | number | The test tone's rate, 0 off. −1 means no player output (20.16 and older, which have `src.s` and `n` but no player). Not used |
+| `src.n` | text | The network stream's rate as the DSP measures it (`No stream`, `44.1 kHz`). Not used |
+| `src.p` | object | The network player. **Present only while the player runs**: absent on firmware without it (20.16 and older), and absent while the player has not started. `src` as a whole is absent without the licence key (M6) and when the DSP program has no source select |
+| `p.st` | text | The player's state: `Off`, `Searching`, `Idle`, `Buffering`, `Playing`, `Paused` (the firmware's six; there is no `Stopped`). `Idle` keeps the last track's text |
+| `p.c` | text | Who has the player: `lms` (Lyrion), `dlna` (a UPnP app), `radio`, or empty (nobody yet since the start) |
+| `p.t`, `p.ar`, `p.al` | text | Title, artist, album (UTF-8, escaped as JSON). Radio: what the station sends |
+| `p.d` | number | The track's length, s, one decimal; 0 when unknown (radio) |
+| `p.e` | number | The position, s, one decimal: as the player last counted it, at most 250 ms old when read |
+| `p.f` | text | The format line (`FLAC 96/24`). Not used |
+| `p.sv` | text | The Lyrion server's IPv4 address, empty while none is connected. **Private**: never shown, left out of the diagnostics |
+| `p.hp` | number | Lyrion's web port (9000) |
+| `p.cv` | text | Lyrion's cover ID for local files, else empty |
+| `p.au` | text | An artwork address: from Lyrion for radio and plugins (an `http(s)` address, or a path on the Lyrion server), from a UPnP app (the server's `albumArtURI`, an `http(s)` address on the local network), empty for the radio. **Private**: left out of the diagnostics |
+| `p.ly`, `p.dl`, `p.ra` | 0, 1 | Lyrion, the UPnP renderer, the radio switched on. Not used |
+| `p.ri`, `p.rv`, `p.rm`, `p.pm`, `p.rw` | | The station playing, the station list's revision, why the station stopped, why the last track was not played, the station's website. Not used |
+| `p.v`, `p.lp` | 0, 1 | Lyrion's volume link, Lyrion sends PCM. Not used |
+
+### `nr`, the player's revision
+
+- In every status (`/dsp/poll/<page>`, a wait's reply), in the state and in `/dsp/np`. 0 at each start of the
+  firmware, then +1 whenever the player's part changes: its state (`st`), the server, the format, who has the
+  player, the title, artist, album or cover, the length, a station's messages or website, the stream's measured
+  rate (`src.n`), and a **position that jumps** (a seek, or a position more than 2.5 s off what was counted).
+- **Not raised by the position running on.** While a track plays, `nr` stays put; `e` moves without it. So a client
+  that reads the player only when `nr` moves reads it once per track, per pause and per seek, and counts the
+  position on itself from when it read it.
+- **A held wait ends on it:** `nr` is part of the page-9 status the tag `w` is taken from (section 9), and the main
+  loop compares the tag on each pass, so a change of `nr` answers a held `/dsp/wait` (`wa` 1) as any other status
+  change does.
+- `r` is not raised by the player's changes, nor by `np` and `seek` (below): only `src`, `ra` and the other
+  settings raise it.
+
+### `GET /dsp/np`
+
+`{"nr":<n>,"src":{…as in the state…}}`, about 300 bytes (315 measured on 20.27, Lyrion idle), under the same lock as
+the state, so `nr` and `src` belong together. `{"nr":<n>,"src":null}` when `src` is absent from the state. 404 on
+firmware 20.16 and older. It changes nothing and sets nothing off.
+
+### The commands
+
+| Command | What it does | Answer |
+|---|---|---|
+| `src:0`, `src:1` (`src:2` toggles) | The source: S/PDIF, the network player. A note on the front panel. Raises `r` | `{"r":…}`; 400 for another value or without the licence key |
+| `np:1` | **Play / pause: a toggle, in every case** (below) | `{"r":…}` (`r` unchanged); 400 when the player has not started |
+| `np:2`, `np:3` | Next, previous (below) | the same |
+| `np:5` | Stop (below) | the same |
+| `seek:<s>` | Jump to that position of the track, s (0 to 86400, decimals taken) | the same; 400 outside that range or when the player has not started |
+
+`np:4` and any other value: 400. What each does, by who has the player (the firmware's source):
+
+| | Lyrion (`lms`, or nobody yet) | UPnP (`dlna`) | Radio |
+|---|---|---|---|
+| `np:1` | Lyrion's own mode decides: playing → pause, paused → resume, stopped → play | playing or starting → pause, else play | paused → play, else pause. While no station plays it is kept, and toggles the next station as it starts (it starts paused) |
+| `np:2` | the next track of Lyrion's playlist | the next track the app has given, else the track is ended early so the app sends its next; with the preamp's queue playing, the next in it | the next station (raises `r`) |
+| `np:3` | the previous track | **the track again from its start** (with the queue playing: the previous in it) | the previous station (raises `r`) |
+| `np:5` | Lyrion stops (its playlist stays) | the stream stops, the track stays | the station stops |
+| `seek` | Lyrion restarts the stream there | the stream is opened again there (not for M4A and Ogg, not when the length is unknown) | taken (200), does nothing: live |
+
+**Play and pause are one toggle.** There are no plain play and pause keys. Lyrion's toggle follows Lyrion's mode as
+the player last read it (every 2 s while playing), the others the player's own state. So the integration sends
+`np:1` for **play only when the player is `Paused`, or `Idle` with Lyrion or UPnP**, and for **pause only when it is
+`Playing` or `Buffering`**; otherwise it sends nothing (play on an idle radio would pause the next station). Before it decides, it reads `/dsp/np` again if the last status it has
+shows an `nr` newer than the player part it holds, and, while it polls (no push), it reads the status first. Plain
+keys are asked of the firmware.
+
+**Lyrion with no server.** A command for Lyrion (`np`, `seek`) while no server is connected is kept by the player
+and sent when a server connects, possibly much later; the radio keeps an `np:1` sent with no station playing
+(above). The integration does not send play with the player in `Off` or `Searching`, nor to an idle radio. (Asked
+of the firmware: drop such a command instead.)
+
+### By the device's state
+
+| State | `/dsp/np`, `src.p` in the state | `np`, `seek`, `src` |
+|---|---|---|
+| Awake | As above | As above |
+| Standby (`sb` 1) | As above: standby switches the DAC and the supplies off; the player is not stopped and may go on playing into the switched-off output | Taken, as every command in standby |
+| Shut down (`sd` 1) | As above, with the player's output held (no I2S) | **409** `{"err":"shutdown"}`, as every command but `shutdown:0` |
+| The player not started (just after a start, or no licence key) | No `p` (no key: no `src`, `/dsp/np` `"src":null`) | 400 |
+| Nothing loaded (`st` `Idle` or `Searching`, `c` empty) | `st` and empty texts (`Idle` may keep the last track's) | Taken; see "Lyrion with no server" |
+| Radio playing | `c` `radio`, `d` 0, title and artist as the station sends them, no cover | `np:2` / `np:3` step stations; `seek` does nothing |
+
+### The cover
+
+Built as the preamp's own web page builds it, from `c`, `sv`, `hp`, `cv`, `au`:
+
+| Who has the player | Cover |
+|---|---|
+| Lyrion, `au` an `http(s)` address | `http://<sv>:<hp>/imageproxy/<au, %-encoded>/image_150x150_o` (Lyrion fetches and resizes it) |
+| Lyrion, `au` a path | `http://<sv>:<hp>/<au>` |
+| Lyrion, `cv` | `http://<sv>:<hp>/music/<cv, %-encoded>/cover_150x150_o` |
+| UPnP | `au` when it is an `http(s)` address |
+| Radio, or nothing of the above | none (the page looks covers up on the internet; the integration does not) |
+
+The address is on the owner's network. Home Assistant fetches the image itself and shows it through its own image
+proxy (`media_image_remotely_accessible` is false), so the address never reaches a browser or the entity's
+attributes. `CONFIRM`: `cover_150x150_o` is the page's size; Lyrion makes any size, so a larger one is possible.
+
+### What 0.4.0 does with it
+
+- **Which device gets them:** `source` when the state has `src.s` and `src.p` (so 20.04 to 20.16, which report
+  `src.s` but have no player, keep their 21 entities); `player` when the state has `src.p`. Decided at set-up.
+  When `src.p` goes later (the player stopped, the licence lock), both are unavailable until it is back.
+- **Reads:** the state carries `src.p` whole, so a state read (when `r` changed, and after a command) needs
+  nothing more. `/dsp/np` is read **only when a status the integration already gets (the wait's reply, or the 3 s
+  poll) shows an `nr` other than the one of the player part it holds**, and once after `np` or `seek`. Never on a
+  timer: a track playing for a minute costs no request. Counted in the diagnostics (`player_reads`).
+- **The media player** shows: off in standby or shut down; else playing, paused, buffering, or idle (`Idle`, `Off`,
+  `Searching`); title, artist, album; the length; the position with the time it was read (Home Assistant counts on
+  from there; the position is taken again only when it is off what was counted by more than 1.5 s); the cover; the
+  source and the source list; who has the player as the attribute `controller` (`lyrion`, `upnp`, `radio`).
+  It does: play, pause, stop, next, previous, seek (not while the radio plays, nor with no length), select source.
+  **No volume, no mute, no on and off:** they stay the Master Volume, Mute, Standby and Shutdown entities (owner,
+  2026-12-11). No browsing, no play-media, no stations.
+- A refused command (400, 409) raises an error and changes nothing shown.
