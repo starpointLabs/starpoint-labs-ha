@@ -1,6 +1,6 @@
 # Tests
 
-Run: `.venv\Scripts\python -m pytest` (about 20 s).
+Run: `.venv\Scripts\python -m pytest` (about a minute).
 
 | File | Covers |
 |---|---|
@@ -11,6 +11,7 @@ Run: `.venv\Scripts\python -m pytest` (about 20 s).
 | `test_product_line.py` | Replies that lack something give no entity; an unknown model on the defaults; the test-only second model (`second_model.py`) as a data-only entry; reserved IDs refused; no entity class for one product; the device's name, model, model ID and serial number; no `/dsp/` outside the protocol module; the old domain gone |
 | `test_push.py` | Waiting on a 20.08 device: changes shown at once, every ending of a wait (`wa` 0 to 4, 404, 503, 500, a bad reply, no answer, the connection ending), the poll as the fallback and back, availability, a command read once, the waiting connection closed on unload, reload and stop, older firmware polled as before, diagnostics. The fake holds a wait for under a second |
 | `test_repairs.py` | The Repairs notice for a newer `api` seen while an entry runs, by the poll and by a wait: its texts and placeholders; it goes when the device is back on a known `api`, with a newer integration, and with the entry; it stays over an unload and a refused set-up |
+| `test_player.py` | The source and the network player (firmware 20.17 on): older firmware keeps its 21 entities; 20.27 adds the source select and the media player (unique IDs, names, source list, features: no volume, mute, on or off); each player state, standby and shut down (off), the player stopping (unavailable); play never pauses and pause never plays, from every state and for Lyrion, UPnP and the radio, with a stale player read first, and the status read first when polled; stop, next, previous, seek, the radio's stations, the source both ways; refused commands (400, 409); the read rate (a playing track costs no `/dsp/np`, a track change one, a command one, or two when the player carries it out later); the second model with a source and no player, and with a player and no cover; diagnostics without the server's or the artwork's address |
 | `test_diagnostics_and_texts.py` | Diagnostics redacted, every function's text present, the version in one place |
 
 ## Home Assistant's test plugin on Windows
