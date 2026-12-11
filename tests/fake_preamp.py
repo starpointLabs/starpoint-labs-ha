@@ -1,9 +1,11 @@
 """A fake DSP Preamp: answers /dsp/state, /dsp/poll/<page> and /dsp/set/<commands> as firmware 20.04 does
-(the default) or as 20.08 does (``firmware="20.08"``), for the keys the integration uses.
+(the default), as 20.08 does (``firmware="20.08"``: push) or as 20.27 does (``firmware="20.27"``: push and the
+network player, ``/dsp/np``), for the keys the integration uses.
 
-Built from the replies recorded from board 1 (tests/recorded/20.04/ and 20.08/) and from the firmware's
-behaviour as docs/interface.md describes it. It keeps state, so a command changes what the next state shows, and it
-can be slow, answer 503, send a bad reply, drop the connection (a restart) or stop listening.
+Built from the replies recorded from board 1 (tests/recorded/20.04/, 20.08/ and 20.27/) and from the firmware's
+behaviour as docs/interface.md describes it (section 10 for the player). It keeps state, so a command changes
+what the next state shows, and it can be slow, answer 503, send a bad reply, drop the connection (a restart) or
+stop listening.
 
 Run on its own, to point a real Home Assistant at it:
 
@@ -20,6 +22,7 @@ import json
 import math
 import random
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -27,7 +30,7 @@ from typing import Any
 from aiohttp import web
 
 RECORDED = Path(__file__).parent / "recorded"
-FIRMWARES = ("20.04", "20.08")  # the recordings there
+FIRMWARES = ("20.04", "20.08", "20.27")  # the recordings there
 
 MV_MIN = -80.0  # the lowest master volume
 OG_MIN, OG_MAX = -20.0, 6.0  # a group trim's range
@@ -86,6 +89,24 @@ class FakePreamp:
         if product is not None:
             base["product"] = product  # from 20.06: the product's own name (the 20.08 recording has it)
         self.state: dict[str, Any] = base
+        self.state.setdefault("nr", 0)
+        # The network player (20.17 on): src.p in the state, /dsp/np, the commands np and seek. Older firmware has
+        # src.s and src.n but no player, and answers /dsp/np with 404.
+        src = base.get("src")
+        self.has_player = isinstance(src, dict) and isinstance(src.get("p"), dict)
+        self.player_started = self.has_player  # False: the player has not started (no p, np and seek refused)
+        self._e_at = time.monotonic()  # when "e" was last set: while playing it runs on, as the player counts it
+        self.player_delay = 0.0  # seconds before a transport command shows (Lyrion takes ~0.4 s)
+        self.pending_radio_toggle = False  # np:1 on the radio with no station on: kept, toggles the next start
+        album = {"ar": "B.B. King", "al": "Live At The Apollo", "cv": "47a4c547"}
+        self.playlist: list[dict[str, Any]] = [
+            {"t": "When Love Comes To Town", "d": 292.9, **album},
+            {"t": "Sweet Sixteen", "d": 645.1, **album},
+            {"t": "The Thrill Is Gone", "d": 327.0, **album},
+        ]
+        self.track = 0
+        self.stations = ["Station One", "Station Two", "Station Three"]
+        self.transport: list[str] = []  # what each transport command did, in order ("pause", "play", "next", ...)
         # Firmware 20.08 on: "w" (the status's tag) in the state and the status, "ws" in the state
         self.push = "ws" in base
         self.hold_s: float = base.get("ws", 25)  # the longest hold, s ("ws"); tests make it short
@@ -146,6 +167,10 @@ class FakePreamp:
         tag = self.tag()  # taken before the state is built, as the preamp does
         out = copy.deepcopy(self.state)
         out.update(copy.deepcopy(self.active))
+        if "src" in out:
+            out["src"] = self.src_reply()
+            if out["src"] is None:
+                del out["src"]
         out.pop("w", None)
         out.pop("ws", None)
         if self.push:
@@ -159,7 +184,7 @@ class FakePreamp:
         s = self.state
         return {
             "r": s["r"],
-            "nr": s.get("nr", 0),
+            "nr": s["nr"],
             "rs": s["rs"],
             "sb": s["sb"],
             "sd": s["sd"],
@@ -191,6 +216,106 @@ class FakePreamp:
         if self.edit_status is not None:
             self.edit_status(out)
         return out
+
+    # ------------------------------------------------------------------ the network player (20.17 on)
+    @property
+    def player(self) -> dict[str, Any]:
+        """src.p as the fake holds it (``e`` as last set)."""
+        return self.state["src"]["p"]
+
+    def src_reply(self) -> dict[str, Any] | None:
+        """``src`` as the preamp builds it: ``p`` only while the player runs, ``e`` counted on while it plays."""
+        src = self.state.get("src")
+        if not isinstance(src, dict):
+            return None
+        out = copy.deepcopy(src)
+        if self.has_player:
+            if not self.player_started:
+                out.pop("p", None)
+            else:
+                p = out["p"]
+                if p["st"] == "Playing":
+                    p["e"] = round(p["e"] + (time.monotonic() - self._e_at), 1)
+        return out
+
+    def np_reply(self) -> dict[str, Any]:
+        return {"nr": self.state["nr"], "src": self.src_reply()}
+
+    def _now_e(self) -> float:
+        p = self.player
+        return p["e"] + (time.monotonic() - self._e_at) if p["st"] == "Playing" else p["e"]
+
+    def set_player(self, **keys: Any) -> None:
+        """A change of the player (a track, a state, a seek in the Lyrion app): src.p's keys, ``nr`` raised."""
+        p = self.player
+        if "e" not in keys:
+            keys["e"] = round(self._now_e(), 1)
+        p.update(keys)
+        self._e_at = time.monotonic()
+        self.state["nr"] = (self.state["nr"] + 1) & 0xFFFFFFFF
+
+    def play_track(self, i: int, *, c: str = "lms", e: float = 0.0) -> None:
+        """Track ``i`` of the playlist starts playing (the next one, a track picked in Lyrion)."""
+        self.track = i % len(self.playlist)
+        tr = self.playlist[self.track]
+        self.set_player(st="Playing", c=c, e=e, f="FLAC 44.1/16", **tr)
+
+    def _transport(self, c: int) -> None:
+        """What the player does with np:<c>, by who has it (docs/interface.md, section 10)."""
+        p = self.player
+        who, st = p["c"], p["st"]
+        if who == "radio":
+            if c == 1:
+                if st in ("Playing", "Buffering"):
+                    self._later("pause", st="Paused")
+                elif st == "Paused":
+                    self._later("play", st="Playing")
+                else:
+                    self.pending_radio_toggle = True  # kept: the next station starts paused
+                    self.transport.append("kept")
+            return
+        if c == 1:
+            # Lyrion: its own mode decides (playing -> pause, paused -> resume, stopped -> play); UPnP the same
+            if st in ("Playing", "Buffering"):
+                self._later("pause", st="Paused")
+            elif st == "Paused":
+                self._later("play", st="Playing")
+            elif p["t"] or who == "lms":
+                self._later("play", st="Playing", e=0.0)
+        elif c == 2:
+            self.track = (self.track + 1) % len(self.playlist)
+            self._later("next", st="Playing", e=0.0, **self.playlist[self.track])
+        elif c == 3:
+            if who == "dlna":
+                self._later("previous", e=0.0)  # UPnP: the track again from its start
+            else:
+                self.track = (self.track - 1) % len(self.playlist)
+                self._later("previous", st="Playing", e=0.0, **self.playlist[self.track])
+        elif c == 5:
+            self._later("stop", st="Idle", e=0.0)
+
+    def _radio_station(self, step: int) -> None:
+        """ra:+ / ra:- : the next or previous station plays (raises r)."""
+        ri = self.player["ri"]
+        ri = 0 if ri < 0 else (ri + step) % len(self.stations)
+        st = "Paused" if self.pending_radio_toggle else "Playing"
+        self.pending_radio_toggle = False
+        self.transport.append("station")
+        self.set_player(c="radio", ri=ri, st=st, t=self.stations[ri], ar="", al="", d=0.0, e=0.0, cv="", au="")
+
+    def _later(self, what: str, **keys: Any) -> None:
+        self.transport.append(what)
+        if self.player_delay > 0:
+
+            async def later() -> None:
+                await asyncio.sleep(self.player_delay)
+                self.set_player(**keys)
+
+            task = asyncio.get_running_loop().create_task(later())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        else:
+            self.set_player(**keys)
 
     def set_spdif(self, locked: bool, text: str) -> None:
         """What the once-a-second status read finds (changes no revision, as on the preamp)."""
@@ -253,6 +378,39 @@ class FakePreamp:
                 self.state["a"] = a
                 if self.active["mv"] > 0.0:
                     self.active["mv"] = 0.0  # a master above 0 dB comes back to 0 dB on a preset recall
+        elif key == "src":
+            if iv < 0 or iv > 2 or "src" not in self.state:
+                return False
+            s = self.state["src"]
+            s["s"] = (s["s"] ^ 1) if iv == 2 else iv
+        elif key in ("np", "seek", "ra"):
+            if not (self.has_player and self.player_started):
+                return False
+            if key == "np":
+                if iv not in (1, 2, 3, 5):
+                    return False
+                p = self.player
+                if p["c"] == "radio" and iv != 1:
+                    if iv == 5:
+                        self._later("stop", st="Idle", ri=-1, e=0.0)
+                    else:
+                        self._radio_station(1 if iv == 2 else -1)
+                        self._touch()  # a station step raises r, as ra:+ / ra:- do
+                    return True
+                self._transport(iv)
+                return True  # np does not raise r
+            if key == "seek":
+                if not (0.0 <= v <= 86400.0):
+                    return False
+                if self.player["c"] != "radio":
+                    self._later("seek", e=_round01(v))
+                return True  # seek does not raise r
+            if val in ("+", "-"):
+                self._radio_station(1 if val == "+" else -1)
+            elif iv < 0:
+                self._later("stop", st="Idle", ri=-1, e=0.0)
+            else:
+                return False  # a station by number: not needed here
         elif key == "md.r":
             if iv < 1 or iv > NMODE:
                 return False
@@ -363,6 +521,8 @@ class FakePreamp:
 
         if u == "/dsp/state":
             return reply(200, self.state_json())
+        if u == "/dsp/np" and self.has_player:
+            return reply(200, self.np_reply())
         if u.startswith("/dsp/poll/"):
             return reply(200, self.poll_json(_atoi(u[10:])))
         if u.startswith("/dsp/set/"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import aiohttp
@@ -126,3 +127,112 @@ async def test_a_wait_s_reply_has_the_recorded_shape() -> None:
     recorded = load_recorded("wait_0.json", "20.08")
     assert list(body) == list(recorded) and body["wa"] == 0
     assert "Accept-Ranges" not in headers and headers["Cache-Control"] == "no-store"
+
+
+# ---------------------------------------------------------------------------------------- the network player (20.27)
+@pytest.fixture
+async def player():
+    f = FakePreamp(firmware="20.27")
+    await f.start()
+    yield f
+    await f.stop()
+
+
+def _no_tag(body: dict) -> dict:
+    return {k: v for k, v in body.items() if k != "w"}
+
+
+async def test_20_27_answers_as_recorded(player: FakePreamp) -> None:
+    _, state = await _get(player, "/dsp/state")
+    assert _no_tag(state) == _no_tag(load_recorded("state.json", "20.27"))
+    _, poll = await _get(player, "/dsp/poll/9")
+    assert _no_tag(poll) == _no_tag(load_recorded("poll_9.json", "20.27"))
+    code, np = await _get(player, "/dsp/np")
+    assert code == 200
+    assert np == load_recorded("np.json", "20.27")
+    assert np["src"] == state["src"]  # the same part as in the state
+
+
+async def test_older_firmware_has_no_player(fake: FakePreamp) -> None:
+    code, _ = await _get(fake, "/dsp/np")
+    assert code == 404
+    _, state = await _get(fake, "/dsp/state")
+    assert "p" not in state["src"]  # src.s and src.n, but no player before 20.17
+    for cmd in ("np:1", "seek:10"):
+        code, body = await _get(fake, f"/dsp/set/{cmd}")
+        assert (code, body) == (400, {"err": "bad"})
+
+
+async def test_nr_moves_with_the_player_not_with_time(player: FakePreamp) -> None:
+    player.play_track(0)
+    _, a = await _get(player, "/dsp/poll/9")
+    _, s1 = await _get(player, "/dsp/np")
+    await asyncio.sleep(0.3)
+    _, b = await _get(player, "/dsp/poll/9")
+    _, s2 = await _get(player, "/dsp/np")
+    assert a["nr"] == b["nr"] and a["w"] == b["w"]  # playing on: no change of nr, nor of the tag
+    assert s2["src"]["p"]["e"] > s1["src"]["p"]["e"]  # while the position runs on
+    player.play_track(1)
+    _, c = await _get(player, "/dsp/poll/9")
+    assert c["nr"] == b["nr"] + 1 and c["w"] != b["w"]  # a track change moves nr and the tag
+
+
+async def test_transport_is_a_toggle_and_raises_no_r(player: FakePreamp) -> None:
+    player.play_track(0)
+    r0 = player.state["r"]
+    code, body = await _get(player, "/dsp/set/np:1")
+    assert (code, body) == (200, {"r": r0})  # np does not raise r
+    assert player.player["st"] == "Paused"
+    await _get(player, "/dsp/set/np:1")
+    assert player.player["st"] == "Playing"  # the same command plays again
+    await _get(player, "/dsp/set/np:2")
+    assert player.player["t"] == "Sweet Sixteen"
+    await _get(player, "/dsp/set/seek:120.5")
+    _, np = await _get(player, "/dsp/np")
+    assert 120.4 <= np["src"]["p"]["e"] < 121.5
+    await _get(player, "/dsp/set/np:5")
+    assert player.player["st"] == "Idle"
+    for bad in ("np:4", "np:0", "seek:-1", "seek:90000"):
+        code, _ = await _get(player, f"/dsp/set/{bad}")
+        assert code == 400, bad
+    assert player.state["r"] == r0
+
+
+async def test_source_raises_r(player: FakePreamp) -> None:
+    r0 = player.state["r"]
+    code, body = await _get(player, "/dsp/set/src:0")
+    assert (code, body) == (200, {"r": r0 + 1})
+    _, state = await _get(player, "/dsp/state")
+    assert state["src"]["s"] == 0
+    code, _ = await _get(player, "/dsp/set/src:3")
+    assert code == 400
+
+
+async def test_radio_steps_stations_and_keeps_a_toggle(player: FakePreamp) -> None:
+    player.set_player(c="radio", st="Idle", ri=-1, t="", ar="", al="", d=0.0, cv="")
+    await _get(player, "/dsp/set/np:1")  # no station on: kept
+    r0 = player.state["r"]
+    await _get(player, "/dsp/set/np:2")  # the next station starts... paused, by the kept toggle
+    assert player.state["r"] == r0 + 1
+    assert (player.player["st"], player.player["t"]) == ("Paused", "Station One")
+
+
+async def test_player_commands_by_power_state(player: FakePreamp) -> None:
+    player.play_track(0)
+    await _get(player, "/dsp/set/standby:1")
+    code, _ = await _get(player, "/dsp/set/np:1")
+    assert code == 200  # standby takes every command
+    await _get(player, "/dsp/set/shutdown:1")
+    for cmd in ("np:1", "seek:5", "src:0"):
+        code, body = await _get(player, f"/dsp/set/{cmd}")
+        assert (code, body) == (409, {"err": "shutdown"})
+    code, _ = await _get(player, "/dsp/np")
+    assert code == 200  # reading goes on
+
+
+async def test_player_not_started(player: FakePreamp) -> None:
+    player.player_started = False
+    _, state = await _get(player, "/dsp/state")
+    assert "s" in state["src"] and "p" not in state["src"]
+    code, _ = await _get(player, "/dsp/set/np:1")
+    assert code == 400
