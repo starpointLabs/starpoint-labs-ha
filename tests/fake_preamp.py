@@ -102,6 +102,7 @@ class FakePreamp:
         self.restarting = False  # held waits (and new ones) are answered "wa":4, Connection: close, no close sent
         self.held = 0  # waits held now
         self.max_held_seen = 0
+        self._held: list[web.Request] = []  # the held waits' requests, to see at once which the client closed
         self.wait_answers: list[int] = []  # every "wa" sent, in order
         self.waits_closed_by_client = 0  # a held wait whose connection the client closed before an answer
         self.closed_after_end = 0  # connections the client closed itself after a "wa":4
@@ -431,9 +432,14 @@ class FakePreamp:
         tag = self.tag()
         if sent != tag:
             return self._wait_reply(0)
+        # A held wait whose connection the client has closed is no longer held, even if its own check (every 5 ms)
+        # has not come round yet: on a fast machine the next wait can arrive before it does.
+        for other in [r for r in self._held if self._gone(r)]:
+            self._let_go(other, closed_by_client=True)
         if self.held + self.others_held >= self.max_held:
             return self._wait_reply(3)
         self.held += 1
+        self._held.append(request)
         self.max_held_seen = max(self.max_held_seen, self.held)
         loop = asyncio.get_running_loop()
         due = loop.time() + self.hold_s
@@ -441,7 +447,7 @@ class FakePreamp:
             while True:
                 await asyncio.sleep(0.005)
                 if self._gone(request):
-                    self.waits_closed_by_client += 1
+                    self._let_go(request, closed_by_client=True)
                     raise ConnectionResetError("fake preamp: the client closed a held wait")
                 if self._closing or self._release.is_set():
                     if request.transport is not None:
@@ -456,7 +462,15 @@ class FakePreamp:
                 if loop.time() >= due:
                     return self._wait_reply(2)
         finally:
+            self._let_go(request, closed_by_client=False)
+
+    def _let_go(self, request: web.Request, *, closed_by_client: bool) -> None:
+        """A held wait ends: counted once, whoever sees it first."""
+        if any(r is request for r in self._held):
+            self._held = [r for r in self._held if r is not request]
             self.held -= 1
+            if closed_by_client:
+                self.waits_closed_by_client += 1
 
     async def restart(self, down: float = 0.2) -> None:
         """A planned restart: held waits answered "wa":4, then nothing answers for ``down`` s, then the preamp is
