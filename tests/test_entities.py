@@ -123,8 +123,19 @@ async def test_ranges_units_options(hass: HomeAssistant, entry: MockConfigEntry)
             assert "unit_of_measurement" not in hass.states.get(entity_id).attributes, entity_id
 
 
+def _device(hass: HomeAssistant, entry_id: str) -> dr.DeviceEntry | None:
+    """The entry's device, found by the entry (async_get_device is deprecated from 2026.10)."""
+    devices = [
+        d
+        for d in dr.async_entries_for_config_entry(dr.async_get(hass), entry_id)
+        if (DOMAIN, entry_id) in d.identifiers
+    ]
+    assert len(devices) <= 1
+    return devices[0] if devices else None
+
+
 async def test_device(hass: HomeAssistant, entry: MockConfigEntry, fake: FakePreamp) -> None:
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    device = _device(hass, entry.entry_id)
     assert device is not None
     assert device.name == "DSP Preamp"
     assert device.manufacturer == "Starpoint Labs"
@@ -292,7 +303,7 @@ async def test_firmware_update_updates_the_device(
 ) -> None:
     fake.external_change(fr="20.05")
     await tick(hass)
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    device = _device(hass, entry.entry_id)
     assert device.sw_version == "20.05"
 
 

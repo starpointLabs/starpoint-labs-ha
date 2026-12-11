@@ -45,9 +45,13 @@ def _entities(hass: HomeAssistant, entry_id: str) -> dict[str, er.RegistryEntry]
 
 
 def _device(hass: HomeAssistant, entry_id: str) -> dr.DeviceEntry:
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry_id)})
-    assert device is not None
-    return device
+    devices = [
+        d
+        for d in dr.async_entries_for_config_entry(dr.async_get(hass), entry_id)
+        if (DOMAIN, entry_id) in d.identifiers
+    ]
+    assert len(devices) == 1
+    return devices[0]
 
 
 @pytest.fixture

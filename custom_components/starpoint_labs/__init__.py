@@ -100,7 +100,14 @@ def _device_follower(hass: HomeAssistant, entry: StarpointConfigEntry, coordinat
             return
         seen["fr"], seen["id"] = data.state.firmware, data.state.device_id
         registry = dr.async_get(hass)
-        device = registry.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+        device = next(
+            (
+                d
+                for d in dr.async_entries_for_config_entry(registry, entry.entry_id)
+                if (DOMAIN, entry.entry_id) in d.identifiers
+            ),
+            None,
+        )
         if device is not None:
             registry.async_update_device(
                 device.id, sw_version=data.state.firmware, serial_number=data.state.device_id or None
