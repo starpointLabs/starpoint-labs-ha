@@ -230,7 +230,7 @@ def test_a_reserved_id_is_refused(fid: str) -> None:
 
 
 def test_the_reserved_list() -> None:
-    assert len(RESERVED) == 30  # the owner's list, 2026-12-09
+    assert len(RESERVED) == 29  # the owner's list of 2026-12-09, less `source` (a function from 0.4.0)
     assert not RESERVED & set(FUNCTIONS)
     doc = (ROOT / "docs" / "interface.md").read_text(encoding="utf-8")
     section = doc[doc.index("## 8. Functions set down for later") :]

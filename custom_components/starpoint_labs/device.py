@@ -83,15 +83,42 @@ class DeviceIdentity:
 
 @dataclass(frozen=True)
 class Command:
-    """One change to send: a function (``functions.py``) and its new value.
+    """One change to send: a function (``functions.py``) and its new value, or one of its actions.
 
     The value is a number for a number, a bool for a switch, and the option's index (0 for the first) for a
-    select. ``index`` is the item (1 for the first) of a numbered function, None otherwise.
+    select. ``index`` is the item (1 for the first) of a numbered function, None otherwise. ``action`` is one of a
+    function's actions (``functions.PLAYER_ACTIONS`` for a player), with its value where it takes one (seek: the
+    position, s); None for a plain change.
     """
 
     function: str
-    value: float | int | bool
+    value: float | int | bool = 0
     index: int | None = None
+    action: str | None = None
+
+
+# A player's states, as a protocol reports them. SEARCHING: the player has started but has nothing to play from
+# (no server yet); IDLE: on, with nothing playing (a stopped track's text may stay).
+PLAYING, PAUSED, BUFFERING, IDLE, SEARCHING = "playing", "paused", "buffering", "idle", "searching"
+PLAYER_STATES = (PLAYING, PAUSED, BUFFERING, IDLE, SEARCHING)
+# Who has a player: a Lyrion (Logitech Media Server) server, a UPnP control app, the device's own internet radio.
+LYRION, UPNP, RADIO = "lyrion", "upnp", "radio"
+
+
+@dataclass(frozen=True)
+class PlayerInfo:
+    """A media player's part of a reply, in the device's terms translated by its protocol."""
+
+    state: str | None  # one of PLAYER_STATES; None: a state this version does not know
+    controller: str | None = None  # LYRION, UPNP, RADIO; None: nobody yet
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    duration: float | None = None  # s; None: unknown (a live stream)
+    position: float | None = None  # s, as the device counted it when the reply was made
+    cover: str | None = None  # an address on the owner's network that Home Assistant fetches itself; None: none
+    seekable: bool = False  # a seek is carried out (a track of known length, not a live stream)
+    play_from_idle: bool = False  # play in IDLE starts something (a server's playlist, an app's track)
 
 
 @dataclass(frozen=True)
@@ -110,6 +137,11 @@ class DeviceReading:
     # seconds the device holds a wait. None: the device offers no waiting.
     token: str | None = None
     hold: float | None = None
+    # The device's fast-changing part (a player): its revision, in the status, the state and the part's own reply
+    # (None: the device has no such part). A reply of the part alone (``read_part``) speaks for the functions in
+    # ``part``: one of them it does not carry is gone.
+    part_revision: int | None = None
+    part: frozenset[str] = frozenset()
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)  # for diagnostics
 
 
@@ -161,6 +193,18 @@ class WaitingDevice(Device, Protocol):
         whatever the ending (cancelled too). Raises DeviceNoPushError when the device has no waiting, and the
         other DeviceErrors as the other requests do; DeviceOfflineError when the connection ends or ``limit``
         seconds pass with no answer."""
+
+
+@runtime_checkable
+class PartDevice(Device, Protocol):
+    """A device with a part that changes without its revision (a player): read alone, and only when the part's
+    revision in a status moved. Optional."""
+
+    part_functions: frozenset[str]  # the functions the part's reply carries
+    private_paths: frozenset[str]  # dotted paths of the raw replies that diagnostics hide (an address)
+
+    async def read_part(self) -> DeviceReading:
+        """The part alone, with its revision (``part_revision``) and the functions it speaks for (``part``)."""
 
 
 class DeviceProtocol(Protocol):

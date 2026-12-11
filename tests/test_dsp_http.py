@@ -17,6 +17,7 @@ from custom_components.starpoint_labs.device import (
     DeviceOfflineError,
     DeviceRefusedError,
     DeviceUnsupportedError,
+    PlayerInfo,
     WaitEnd,
 )
 from custom_components.starpoint_labs.protocols import dsp_http
@@ -364,7 +365,8 @@ async def test_board_1_on_firmware_20_08(session: aiohttp.ClientSession) -> None
         "20.08",
     )
     assert (state.model, state.product, state.api, state.firmware) == ("dsp-preamp", "DSP Preamp", 1, "20.08")
-    assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS)
+    # Every function but the source and the player: 20.08 reports src.s, but has no player behind "Network"
+    assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS) - {"source", "player"}
     assert state.values["volume"] == -34.5 and status.values["input_format"] == "No signal"
 
 
@@ -448,3 +450,139 @@ async def test_a_device_that_does_not_take_its_own_tag(fake20: FakePreamp, sessi
     with pytest.raises(DeviceBadReplyError, match="own tag"):
         await device.wait_for_change("a/b", 1.0)
     assert fake20.held == 0
+
+
+# ----------------------------------------------------------------------------- the network player (20.17 on)
+@pytest.fixture
+async def fake27():
+    f = FakePreamp(firmware="20.27")
+    await f.start()
+    yield f
+    await f.stop()
+
+
+@pytest.fixture
+async def client27(fake27: FakePreamp, session: aiohttp.ClientSession) -> DspHttpDevice:
+    return DSP_PREAMP.connect(fake27.host, fake27.port, session, timeout=1.0)
+
+
+async def test_board_1_on_firmware_20_27(client27: DspHttpDevice) -> None:
+    """The replies recorded from board 1 on 20.27 (tests/recorded/20.27): the source and the player, nr."""
+    state, status = await client27.read_state(), await client27.read_status()
+    assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS)
+    assert state.values["source"] == 1 and state.part_revision == status.part_revision == 41
+    assert state.values["player"] == PlayerInfo(
+        state="idle",
+        controller="lyrion",
+        title="When Love Comes To Town",
+        artist="B.B. King",
+        album="Live At The Apollo",
+        duration=292.9,
+        position=170.2,
+        cover="http://192.0.2.145:9000/music/47a4c547/cover_150x150_o",
+        seekable=True,
+        play_from_idle=True,
+    )
+    part = await client27.read_part()
+    assert part.part_revision == 41 and part.part == frozenset({"source", "player"})
+    assert part.values == {"source": 1, "player": state.values["player"]}
+    assert client27.part_functions == frozenset({"source", "player"})
+
+
+async def test_the_part_without_a_player(fake27: FakePreamp, client27: DspHttpDevice) -> None:
+    fake27.player_started = False
+    state = await client27.read_state()
+    assert "source" not in state.values and "player" not in state.values  # src.s alone: no source either
+    part = await client27.read_part()
+    assert part.values == {} and part.part == frozenset({"source", "player"})  # both gone
+    fake27.edit_state = lambda out: out.pop("src")  # no licence key: no src at all
+    assert "source" not in (await client27.read_state()).values
+
+
+async def test_older_firmware_has_neither(client: DspHttpDevice) -> None:
+    state, status = await client.read_state(), await client.read_status()
+    assert "source" not in state.values and "player" not in state.values
+    assert status.part_revision == 0  # 20.04's status has nr, which never moves without a player
+    with pytest.raises(DeviceBadReplyError):
+        await client.read_part()  # 404
+
+
+@pytest.mark.parametrize(
+    ("p", "cover"),
+    [
+        ({"c": "lms", "sv": "192.0.2.145", "hp": 9000, "cv": "a b", "au": ""}, "http://192.0.2.145:9000/music/a%20b/cover_150x150_o"),
+        (
+            {"c": "lms", "sv": "192.0.2.145", "hp": 9000, "cv": "", "au": "https://example.com/x.png"},
+            "http://192.0.2.145:9000/imageproxy/https%3A%2F%2Fexample.com%2Fx.png/image_150x150_o",
+        ),
+        ({"c": "lms", "sv": "192.0.2.145", "hp": 9002, "cv": "", "au": "/plugins/x.png"}, "http://192.0.2.145:9002/plugins/x.png"),
+        ({"c": "lms", "sv": "", "hp": 9000, "cv": "47a4c547", "au": ""}, None),
+        ({"c": "dlna", "sv": "192.0.2.145", "cv": "", "au": "http://192.0.2.146:8200/a.jpg"}, "http://192.0.2.146:8200/a.jpg"),
+        ({"c": "dlna", "sv": "", "cv": "", "au": "a.jpg"}, None),
+        ({"c": "radio", "sv": "192.0.2.145", "hp": 9000, "cv": "x", "au": ""}, None),
+    ],
+)
+def test_the_cover(p: dict, cover: str | None) -> None:
+    """Built as the preamp's own page builds it (docs/interface.md, section 10)."""
+    assert dsp_http._player({"st": "Playing", **p}).cover == cover
+
+
+@pytest.mark.parametrize(
+    ("st", "state"),
+    [("Playing", "playing"), ("Paused", "paused"), ("Buffering", "buffering"), ("Idle", "idle"),
+     ("Searching", "searching"), ("Off", "searching"), ("Stopped", None)],
+)
+def test_the_player_states(st: str, state: str | None) -> None:
+    assert dsp_http._player({"st": st}).state == state
+
+
+def test_radio_and_nobody() -> None:
+    radio = dsp_http._player({"st": "Playing", "c": "radio", "d": 0, "e": 12.5, "t": "Artist - Song"})
+    assert (radio.controller, radio.duration, radio.seekable, radio.play_from_idle) == ("radio", None, False, False)
+    nobody = dsp_http._player({"st": "Idle", "c": "", "sv": "192.0.2.145", "t": ""})
+    assert (nobody.controller, nobody.title, nobody.play_from_idle) == (None, None, True)
+    assert not dsp_http._player({"st": "Searching", "c": "", "sv": ""}).play_from_idle
+    with pytest.raises(DeviceBadReplyError):
+        dsp_http._player([1, 2])
+
+
+@pytest.mark.parametrize(
+    ("command", "sent"),
+    [
+        (Command("player", action="play"), "/dsp/set/np:1"),
+        (Command("player", action="pause"), "/dsp/set/np:1"),  # the firmware's toggle: the same command
+        (Command("player", action="next"), "/dsp/set/np:2"),
+        (Command("player", action="previous"), "/dsp/set/np:3"),
+        (Command("player", action="stop"), "/dsp/set/np:5"),
+        (Command("player", 83.25, action="seek"), "/dsp/set/seek:83.2"),
+        (Command("source", 0), "/dsp/set/src:0"),
+        (Command("source", 1), "/dsp/set/src:1"),
+    ],
+)
+async def test_player_and_source_commands(fake27: FakePreamp, client27: DspHttpDevice, command, sent) -> None:
+    await client27.send(command)
+    assert fake27.requests[-1] == sent
+
+
+async def test_bad_player_commands(client27: DspHttpDevice) -> None:
+    for bad in (
+        Command("player", action="volume_up"),
+        Command("player", action="toggle"),
+        Command("volume", -3.0, action="play"),
+        Command("player", float("nan"), action="seek"),
+        Command("player", 5),  # a player has actions, no value
+    ):
+        with pytest.raises(ValueError):
+            await client27.send(bad)
+
+
+async def test_refused_player_commands(fake27: FakePreamp, client27: DspHttpDevice) -> None:
+    fake27.player_started = False
+    with pytest.raises(DeviceRefusedError) as err:
+        await client27.send(Command("player", action="play"))
+    assert (err.value.status, err.value.reason) == (400, "bad")
+    fake27.player_started = True
+    await client27.send(Command("shutdown", True))
+    with pytest.raises(DeviceRefusedError) as err:
+        await client27.send(Command("player", action="next"))
+    assert err.value.shut_down

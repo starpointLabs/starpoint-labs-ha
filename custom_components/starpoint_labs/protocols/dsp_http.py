@@ -11,6 +11,8 @@ are the DSP Preamp's; another model on dsp-http gives its own keys for the funct
 - commands: ``GET /dsp/set/<key>:<value>[,<key>:<value>...]``.
 - push (firmware 20.08 on, when the state has ``ws``): ``GET /dsp/wait/<tag>``, held by the device until its
   status's tag ``w`` is no longer the one sent, or ``ws`` seconds pass (docs/interface.md, section 9).
+- the network player (firmware 20.17 on, ``src.p`` in the state): ``GET /dsp/np``, the source and the player alone
+  (about 300 bytes), read only when the player's revision ``nr`` in a status moved (docs/interface.md, section 10).
 
 The device answers one request at a time, except a held one; so does this module, per device: the requests above
 one after another, and beside them at most one wait, on a connection of its own that this module closes after
@@ -31,6 +33,14 @@ from urllib.parse import quote
 import aiohttp
 
 from ..device import (
+    BUFFERING,
+    IDLE,
+    LYRION,
+    PAUSED,
+    PLAYING,
+    RADIO,
+    SEARCHING,
+    UPNP,
     Command,
     DeviceBadReplyError,
     DeviceBusyError,
@@ -41,9 +51,10 @@ from ..device import (
     DeviceReading,
     DeviceRefusedError,
     DeviceUnsupportedError,
+    PlayerInfo,
     WaitEnd,
 )
-from ..functions import check_function_ids
+from ..functions import PLAYER_ACTIONS, check_function_ids
 
 NAME = "dsp-http"
 # The newest version of the /dsp/ interface ("api" in the state) this module knows. A device reporting a newer
@@ -58,6 +69,9 @@ DEFAULT_TIMEOUT = 5.0  # s; the device answers in milliseconds when it answers a
 PRIVATE_KEYS = frozenset({"id", "lic"})
 # Learned remote codes ("ir.k"): the codes of the owner's remote. Diagnostics give only how many.
 COUNTED_KEYS = frozenset({"ir.k"})
+# The network player's server address and artwork address: on the owner's network. Diagnostics hide them.
+PRIVATE_PATHS = frozenset({"src.p.sv", "src.p.au"})
+PART_PATH = "/dsp/np"  # the player's part alone (20.17 on)
 # The device ID's form: 12 hex digits (docs/interface.md, section 4); an entry's unique ID is stored lowercased.
 DEVICE_ID = re.compile(r"[0-9A-Fa-f]{12}")
 
@@ -83,6 +97,10 @@ class Key:
     (a select's option from 1) and ``{n}`` (a numbered function's item from 1); None for a reading.
     ``options``: a list beside it whose length is a select's number of options.
     ``names``: a list the value indexes; the function's value is the item (None when the index is not in it).
+    ``requires``: a path that must be in the same reply for the function to have a value.
+    ``part``: also in the part's own reply (``/dsp/np``), which is read when its revision ``nr`` moves.
+    ``player``: the value is a player's object, read as ``_player`` reads it; ``actions`` its commands, per action
+    of ``functions.PLAYER_ACTIONS`` (``{value}``: the action's value). Two actions with one command are a toggle.
     """
 
     path: str
@@ -90,6 +108,10 @@ class Key:
     command: str | None = None
     options: str | None = None
     names: str | None = None
+    requires: str | None = None
+    part: bool = False
+    player: bool = False
+    actions: Mapping[str, str] | None = None
 
 
 # The DSP Preamp's keys (docs/interface.md, section 1): the defaults for every model on dsp-http.
@@ -106,7 +128,97 @@ DEFAULT_KEYS: dict[str, Key] = {
     "mode_name": Key("md.a", names="md.n"),
     "input_signal": Key("k", status=True),
     "input_format": Key("s", status=True),
+    # 20.17 on (docs/interface.md, section 10). The source only with the player: 20.16 and older report src.s with
+    # no player behind "Network". np:1 is the firmware's play/pause toggle: there are no plain play and pause keys.
+    "source": Key("src.s", command="src:{value}", requires="src.p", part=True),
+    "player": Key(
+        "src.p",
+        part=True,
+        player=True,
+        actions={
+            "play": "np:1",
+            "pause": "np:1",
+            "next": "np:2",
+            "previous": "np:3",
+            "stop": "np:5",
+            "seek": "seek:{value:.1f}",
+        },
+    ),
 }
+
+# The player's states as the firmware names them ("p.st"). Off and Searching: started, nothing to play from yet.
+_PLAYER_STATES = {
+    "Playing": PLAYING,
+    "Paused": PAUSED,
+    "Buffering": BUFFERING,
+    "Idle": IDLE,
+    "Searching": SEARCHING,
+    "Off": SEARCHING,
+}
+_CONTROLLERS = {"lms": LYRION, "dlna": UPNP, "radio": RADIO}
+COVER_SIZE = "150x150"  # the size the preamp's own page asks Lyrion for. CONFIRM: a larger one may suit better
+_IPV4 = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
+
+
+def _text(v: Any) -> str | None:
+    return v if isinstance(v, str) and v else None
+
+
+def _seconds(v: Any) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        return None
+    return float(v)
+
+
+def _cover(p: Mapping[str, Any], controller: str | None) -> str | None:
+    """The cover's address, built as the preamp's own page builds it (docs/interface.md, section 10)."""
+    au = _text(p.get("au")) or ""
+    web = au.startswith(("http://", "https://"))
+    if controller == UPNP:
+        return au if web else None  # the media server's albumArtURI as it is
+    if controller == RADIO:
+        return None  # stations send no artwork
+    sv, hp = _text(p.get("sv")), p.get("hp")
+    if sv is None or _IPV4.fullmatch(sv) is None:
+        return None
+    port = hp if isinstance(hp, int) and not isinstance(hp, bool) and 0 < hp < 65536 else 9000
+    base = f"http://{sv}:{port}"
+    if au:
+        if web:
+            return f"{base}/imageproxy/{quote(au, safe='')}/image_{COVER_SIZE}_o"
+        return f"{base}/{au.lstrip('/')}"
+    cv = _text(p.get("cv"))
+    return f"{base}/music/{quote(cv, safe='')}/cover_{COVER_SIZE}_o" if cv else None
+
+
+def _player(p: Any) -> PlayerInfo:
+    """``src.p``, the network player (firmware 20.17 on), in the integration's terms."""
+    if not isinstance(p, Mapping):
+        raise DeviceBadReplyError("the player's part is not an object")
+    controller = _CONTROLLERS.get(p.get("c"))  # type: ignore[arg-type]
+    duration = _seconds(p.get("d"))
+    duration = duration if duration else None  # 0: unknown (radio)
+    # Play from Idle: Lyrion plays its playlist, a UPnP app's track plays again. Nobody yet (c empty): commands go to
+    # Lyrion, which takes them only while a server is connected. The radio keeps a play sent with no station on.
+    from_idle = controller in (LYRION, UPNP) or (controller is None and _text(p.get("sv")) is not None)
+    return PlayerInfo(
+        state=_PLAYER_STATES.get(p.get("st")),  # type: ignore[arg-type]
+        controller=controller,
+        title=_text(p.get("t")),
+        artist=_text(p.get("ar")),
+        album=_text(p.get("al")),
+        duration=duration,
+        position=_seconds(p.get("e")),
+        cover=_cover(p, controller),
+        seekable=controller in (LYRION, UPNP) and duration is not None,
+        play_from_idle=from_idle,
+    )
+
+
+def _part_revision(raw: Mapping[str, Any]) -> int | None:
+    """``nr``: the network player's revision (in the status, the state and /dsp/np)."""
+    nr = raw.get("nr")
+    return nr if isinstance(nr, int) and not isinstance(nr, bool) else None
 
 _MISSING = object()
 
@@ -236,20 +348,27 @@ class DspHttpDevice(_Http):
 
     private_keys = PRIVATE_KEYS
     counted_keys = COUNTED_KEYS
+    private_paths = PRIVATE_PATHS
 
     def __init__(self, host: str, session: aiohttp.ClientSession, *, keys: Mapping[str, Key], **kwargs: Any) -> None:
         super().__init__(host, session, **kwargs)
         self._keys = keys
+        self.part_functions = frozenset(f for f, k in keys.items() if k.part)
 
-    def _reading(self, raw: dict[str, Any], status: bool) -> DeviceReading:
+    def _reading(self, raw: dict[str, Any], status: bool, part: bool = False) -> DeviceReading:
         values: dict[str, Any] = {}
         options: dict[str, int] = {}
         for function, key in self._keys.items():
-            if key.status != status:
+            if (not key.part) if part else key.status != status:
                 continue
             value = _at(raw, key.path)
-            if value is _MISSING:
+            if value is _MISSING or (key.requires is not None and _at(raw, key.requires) is _MISSING):
                 continue
+            if key.player:
+                try:
+                    value = _player(value)
+                except DeviceBadReplyError as err:
+                    raise DeviceBadReplyError(f"{self.host}: {err}") from err
             if key.options is not None:
                 listed = _at(raw, key.options)
                 if not isinstance(listed, list) or not listed:
@@ -262,11 +381,23 @@ class DspHttpDevice(_Http):
                 ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value < len(names)
                 value = names[value] if ok else None
             values[function] = value
+        if part:
+            nr = _part_revision(raw)
+            if nr is None:
+                raise DeviceBadReplyError(f"{self.host}: the player's reply has no revision")
+            return DeviceReading(revision=-1, values=values, part_revision=nr, part=self.part_functions, raw=raw)
         try:
             revision = int(raw["r"])
         except (KeyError, TypeError, ValueError) as err:
             raise DeviceBadReplyError(f"{self.host}: the reply has no revision ({err})") from err
-        return DeviceReading(revision=revision, values=values, options=options, token=_token(raw), raw=raw)
+        return DeviceReading(
+            revision=revision,
+            values=values,
+            options=options,
+            token=_token(raw),
+            part_revision=_part_revision(raw),
+            raw=raw,
+        )
 
     async def read_status(self) -> DeviceReading:
         """The cheap request: ``/dsp/poll/9``."""
@@ -298,11 +429,24 @@ class DspHttpDevice(_Http):
             api=api,
             token=reading.token,
             hold=_hold(raw) if reading.token is not None else None,
+            part_revision=reading.part_revision,
             raw=raw,
         )
 
+    async def read_part(self) -> DeviceReading:
+        """The network player's part alone: ``/dsp/np`` (``revision`` is -1: the reply has no ``r``)."""
+        return self._reading(await self._get(PART_PATH), status=False, part=True)
+
     def _command(self, command: Command) -> str:
         key = self._keys.get(command.function)
+        if command.action is not None:
+            actions = key.actions if key is not None else None
+            if command.action not in PLAYER_ACTIONS or not actions or command.action not in actions:
+                raise ValueError(f"{command.function}: no action {command.action!r}")
+            v = command.value
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise ValueError(f"{command.function}: {v!r}")
+            return actions[command.action].format(value=v)
         if key is None or key.command is None:
             raise ValueError(f"no command for {command.function!r}")
         numbered = "{n}" in key.command

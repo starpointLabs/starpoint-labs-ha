@@ -63,6 +63,9 @@
       },
       "output_group_mode": {
         "name": "Output Group Mode"
+      },
+      "source": {
+        "name": "Source"
       }
     },
     "sensor": {
@@ -100,6 +103,11 @@
       },
       "output_group_mute": {
         "name": "Output Group {n} Mute"
+      }
+    },
+    "media_player": {
+      "player": {
+        "name": "Player"
       }
     }
   },

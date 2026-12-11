@@ -3,7 +3,9 @@
 With push (a device that offers waiting for a change, ``device.WaitingDevice``): one task per entry waits on the
 device, and each answer is shown at once; the regular poll is off while a wait is out. Without it, or whenever
 waiting is not possible: the cheap status every few seconds, as before. In both, the full state is read only
-when the revision changed, and at once after a command.
+when the revision changed, and at once after a command. A device with a part that changes on its own (a player,
+``device.PartDevice``) has that part read alone only when its revision in a status moved, and once after an action
+on it: never on a timer.
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from .device import (
     DeviceReading,
     DeviceRefusedError,
     DeviceUnsupportedError,
+    PartDevice,
     WaitEnd,
     WaitingDevice,
 )
@@ -61,24 +64,44 @@ _LOGGER = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class DeviceData:
-    """The last full state and the last status, and every function's value from them."""
+    """The last full state and the last status (and the part read alone since that state, if any), and every
+    function's value from them."""
 
     state: DeviceReading
     status: DeviceReading
     values: Mapping[str, Any]  # function -> its value (a tuple for a numbered function)
     options: Mapping[str, int]  # a select whose options the device lists: how many
+    part: DeviceReading | None = None  # the part's own reply, newer than the state; None: the state's part holds
 
     @classmethod
-    def of(cls, state: DeviceReading, status: DeviceReading) -> DeviceData:
+    def of(cls, state: DeviceReading, status: DeviceReading, part: DeviceReading | None = None) -> DeviceData:
         """Raises DeviceBadReplyError when a value is not what its function holds."""
+        raws: dict[str, Any] = dict(state.values)
+        if part is not None:
+            for fid in part.part:
+                raws.pop(fid, None)  # the part's reply speaks for these: one it lacks is gone
+            raws.update(part.values)
+        raws.update(status.values)
         values: dict[str, Any] = {}
-        for reading in (state, status):
-            for fid, raw in reading.values.items():
-                try:
-                    values[fid] = convert(FUNCTIONS[fid], raw)
-                except (TypeError, ValueError) as err:
-                    raise DeviceBadReplyError(f"{fid}: {err}") from err
-        return cls(state=state, status=status, values=values, options={**state.options, **status.options})
+        for fid, raw in raws.items():
+            try:
+                values[fid] = convert(FUNCTIONS[fid], raw)
+            except (TypeError, ValueError) as err:
+                raise DeviceBadReplyError(f"{fid}: {err}") from err
+        return cls(
+            state=state, status=status, values=values, options={**state.options, **status.options}, part=part
+        )
+
+    @property
+    def part_revision(self) -> int | None:
+        """The revision of the part as held (its own reply's, else the state's)."""
+        return (self.part or self.state).part_revision
+
+    @property
+    def part_stale(self) -> bool:
+        """The last status shows a newer part than the one held."""
+        seen = self.status.part_revision
+        return seen is not None and seen != self.part_revision
 
     @property
     def product(self) -> str | None:
@@ -112,6 +135,8 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         self.device = device
         self.model = model
         self.state_reads = 0  # how many times the full state was read (diagnostics)
+        self.part_reads = 0  # how many times the part (the player) was read alone (diagnostics)
+        self._part_wanted = False  # a state carried a part function: its part is read when its revision moves
         # The last state of a unit that is not the entry's, while it answers at the address (else None)
         self._another: DeviceReading | None = None
         # Push
@@ -145,8 +170,12 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
     def _names(self) -> dict[str, str]:
         return {"name": self.shown_name}
 
-    async def _with_state(self, prev: DeviceData | None, status: DeviceReading, force_state: bool) -> DeviceData:
-        """The status with the state it belongs to: read again when the revision is not the last one seen.
+    async def _with_state(
+        self, prev: DeviceData | None, status: DeviceReading, force_state: bool, force_part: bool = False
+    ) -> DeviceData:
+        """The status with the state it belongs to: read again when the revision is not the last one seen. The
+        part alone (a player) when its revision in the status is not the one held, the state not read now (it
+        carries the part), and the device has the part; ``force_part``: then whatever its revision.
 
         While another unit answers (``_another``), its state is read again only when its revision changed (or the
         device was away): the check of the device ID costs no request of its own."""
@@ -160,9 +189,17 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
             self.state_reads += 1
             self._force_state = False
             self._check_device(state)
-        else:
-            state = prev.state
-        return DeviceData.of(state, status)
+            if isinstance(self.device, PartDevice) and self.device.part_functions & set(state.values):
+                self._part_wanted = True
+            return DeviceData.of(state, status)
+        state = prev.state
+        part = prev.part
+        held = (part or state).part_revision
+        moved = status.part_revision is not None and status.part_revision != held
+        if self._part_wanted and isinstance(self.device, PartDevice) and (moved or force_part):
+            part = await self.device.read_part()
+            self.part_reads += 1
+        return DeviceData.of(state, status, part)
 
     # ------------------------------------------------------------------------------------ another unit
     @property
@@ -207,10 +244,10 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
         """The entry's own device answers (at set-up, or again after another unit): its notice goes."""
         ir.async_delete_issue(self.hass, DOMAIN, another_device_issue_id(self.config_entry.entry_id))
 
-    async def _read(self, prev: DeviceData | None, force_state: bool = False) -> DeviceData:
+    async def _read(self, prev: DeviceData | None, force_state: bool = False, force_part: bool = False) -> DeviceData:
         status = await self.device.read_status()
         self._status_reads += 1
-        return await self._with_state(prev, status, force_state)
+        return await self._with_state(prev, status, force_state, force_part)
 
     def _was_away(self) -> None:
         """The device went away (or said it restarts): it may come back with other firmware, or be another unit,
@@ -285,12 +322,24 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
             self.async_api_known()  # back from a failure, perhaps the newer version: known again
         return data
 
-    async def async_command(self, command: Command, settled: Callable[[DeviceData], bool] | None = None) -> None:
+    async def async_command(
+        self,
+        command: Command,
+        settled: Callable[[DeviceData], bool] | None = None,
+        allowed: Callable[[DeviceData], bool] | None = None,
+    ) -> None:
         """Send a command, then read the state again so entities show what the device has, not what was asked.
 
         ``settled`` is for commands the device's main loop carries out a moment later (standby, shutdown): the
         state is read again, a few times, until it holds. A wait answered meanwhile finds that the data moved on
         while its reply waited (``_reading``): the reply is dropped, and nothing is read for it.
+
+        ``allowed`` is for a command that toggles on the device (a player's play / pause): it is sent only when the
+        data, read again first where it may be old, makes it right. Read again: the status when the device is
+        polled (it may be seconds old), and the part when the status shows a newer part than the one held.
+
+        An action (``command.action``, a player's) does not change the state's revision on the device: afterwards
+        the status and the part are read, the state only if its revision moved.
         """
         async with self._reading:
             if self._another is not None:
@@ -299,12 +348,56 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                     translation_key="another_device",
                     translation_placeholders=self._another_names(self._another_error(self._another)),
                 )
+            if allowed is not None:
+                data = await self._fresh_for(allowed)
+                if data is not self.data:
+                    self.async_set_updated_data(data)
+                if not allowed(data):
+                    return  # the device is already where the command would take it, or it would do the opposite
             data = await self._command(command, settled)
         if data is None:
             # The command went through; the next poll or wait shows the result (or the device going away).
             await self.async_request_refresh()
             return
         self.async_set_updated_data(data)
+
+    async def _fresh_for(self, allowed: Callable[[DeviceData], bool]) -> DeviceData:
+        """The data a toggling command is decided on (``async_command``)."""
+        data = self.data
+        try:
+            if data is None or not self.waiting:
+                return await self._read(data)
+            if data.part_stale:
+                return await self._with_state(data, data.status, force_state=False, force_part=True)
+        except DeviceError as err:
+            raise self._command_error(err) from err
+        return data
+
+    def _command_error(self, err: DeviceError) -> HomeAssistantError:
+        """A device's error, as the user reads it when a command fails."""
+        if isinstance(err, DeviceRefusedError):
+            if err.shut_down:
+                return HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="shut_down", translation_placeholders=self._names
+                )
+            return HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="refused",
+                translation_placeholders={**self._names, "reason": err.reason},
+            )
+        if isinstance(err, DeviceOfflineError):
+            return HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="offline", translation_placeholders=self._names
+            )
+        if isinstance(err, DeviceBusyError):
+            return HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="busy", translation_placeholders=self._names
+            )
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="bad_reply",
+            translation_placeholders={**self._names, "error": str(err)},
+        )
 
     async def _command(self, command: Command, settled: Callable[[DeviceData], bool] | None) -> DeviceData | None:
         try:
@@ -334,6 +427,8 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 translation_placeholders={**self._names, "error": str(err)},
             ) from err
         try:
+            if command.action is not None:
+                return await self._read(self.data, force_part=True)  # the status; the part, or the state if r moved
             data = await self._read(self.data, force_state=True)
             for _ in range(SETTLE_TRIES if settled is not None else 0):
                 if settled is not None and settled(data):

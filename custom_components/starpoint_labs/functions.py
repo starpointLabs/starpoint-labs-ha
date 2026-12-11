@@ -15,13 +15,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from .device import PlayerInfo
+
 NUMBER, SWITCH, SELECT, SENSOR, BINARY_SENSOR = "number", "switch", "select", "sensor", "binary_sensor"
+MEDIA_PLAYER = "media_player"
+
+# What a player does (``device.Command.action``). No volume, no mute, no on and off: those are functions of their own.
+PLAYER_ACTIONS = ("play", "pause", "stop", "next", "previous", "seek")
 
 
 @dataclass(frozen=True)
 class Function:
     id: str  # the function's ID: part of the entities' unique IDs, never changed
-    platform: str  # NUMBER, SWITCH, SELECT, SENSOR or BINARY_SENSOR
+    platform: str  # NUMBER, SWITCH, SELECT, SENSOR, BINARY_SENSOR or MEDIA_PLAYER
     name: str  # the shown name: a key of strings.json's entity.<platform> (and of icons.json for the icon)
     numbered: bool = False  # one entity per item the device lists ("Group {n} Trim"); unique ID ends in _<n>
     min: float | None = None  # a number's range and step
@@ -29,7 +35,7 @@ class Function:
     step: float | None = None
     unit: str | None = None
     slider: bool = False
-    options: tuple[str, ...] = ()  # a select's fixed options; its value is the index
+    options: tuple[str, ...] = ()  # a select's fixed options; its value is the index. None given: no entity
     listed_option: str | None = None  # a select whose options the device lists: how each is shown ({n} from 1)
     category: str | None = None  # "diagnostic" or "config"; None for a primary entity
     empty: str | None = None  # a sensor's text when the device has no value for it
@@ -54,17 +60,21 @@ FUNCTIONS: dict[str, Function] = {
         Function("mode_name", SENSOR, "mode_name", empty="None"),  # the active mode's name
         Function("input_signal", BINARY_SENSOR, "input_signal"),  # the input is locked to a signal
         Function("input_format", SENSOR, "input_format"),  # the input's rate and format, as the device words it
+        # The input or source that plays (set down as `source` on 2026-12-09). Its options are the model's list.
+        Function("source", SELECT, "source"),
+        # The device's media player: what plays and its transport (PLAYER_ACTIONS); shows its source as well.
+        Function("player", MEDIA_PLAYER, "player"),
     )
 }
 
 # What a model's entry may change, per function.
-CUSTOMISABLE = frozenset({"name", "min", "max", "step", "unit", "category"})
+CUSTOMISABLE = frozenset({"name", "min", "max", "step", "unit", "category", "options"})
 
 # Set down for later products (owner, 2026-12-09): names and meanings in docs/interface.md, section 8. No entity,
-# text, key or command for any of them until a firmware reports one. Nothing else may use these IDs.
+# text, key or command for any of them until a firmware reports one. Nothing else may use these IDs. ("source" was
+# here; it is a function from 0.4.0.)
 RESERVED = frozenset(
     {
-        "source",
         "output_level",
         "output_mute",
         "volume_limit",
@@ -120,6 +130,10 @@ def customise(changes: Mapping[str, Mapping[str, Any]], who: str) -> dict[str, F
 
 
 def _one(f: Function, v: Any) -> Any:
+    if f.platform == MEDIA_PLAYER:
+        if not isinstance(v, PlayerInfo):
+            raise TypeError(f"{f.id}: not a player's part")
+        return v
     if f.platform == NUMBER:
         x = float(v)
         if not math.isfinite(x):
