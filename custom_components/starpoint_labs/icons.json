@@ -68,6 +68,9 @@
     "media_player": {
       "player": {
         "default": "mdi:music"
+      },
+      "network_player": {
+        "default": "mdi:music"
       }
     }
   }

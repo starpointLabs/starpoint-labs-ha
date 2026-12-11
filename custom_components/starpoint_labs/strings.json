@@ -107,7 +107,30 @@
     },
     "media_player": {
       "player": {
-        "name": "Player"
+        "name": "Player",
+        "state_attributes": {
+          "controller": {
+            "name": "Controlled by",
+            "state": {
+              "lyrion": "Lyrion",
+              "upnp": "UPnP",
+              "radio": "Internet radio"
+            }
+          }
+        }
+      },
+      "network_player": {
+        "name": "Network Player",
+        "state_attributes": {
+          "controller": {
+            "name": "Controlled by",
+            "state": {
+              "lyrion": "Lyrion",
+              "upnp": "UPnP",
+              "radio": "Internet radio"
+            }
+          }
+        }
       }
     }
   },

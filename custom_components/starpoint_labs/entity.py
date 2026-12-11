@@ -2,29 +2,39 @@
 
 At each set-up of an entry the device's first status and state decide which functions it gets: those whose
 values its replies carry; a numbered function once per item listed, a select with listed options only when the
-list has items. Nothing appears or disappears until the entry is set up again.
+list has items, one with fixed options only when its model gives some. Nothing appears or disappears until the entry
+is set up again.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.components.media_player import (
+    MediaPlayerEntity,
+    MediaPlayerEntityFeature,
+    MediaPlayerState,
+    MediaType,
+)
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.components.select import SelectEntity
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory, Platform
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, MANUFACTURER
 from .coordinator import DeviceData, StarpointConfigEntry, StarpointCoordinator
-from .device import Command
-from .functions import BINARY_SENSOR, NUMBER, SELECT, SENSOR, SWITCH, Function
+from .device import BUFFERING, IDLE, PAUSED, PLAYING, SEARCHING, Command, PlayerInfo
+from .functions import BINARY_SENSOR, MEDIA_PLAYER, NUMBER, SELECT, SENSOR, SWITCH, Function
 
 
 def device_info(coordinator: StarpointCoordinator) -> DeviceInfo:
@@ -161,12 +171,195 @@ class FunctionBinarySensor(FunctionEntity, BinarySensorEntity):
         return self.value
 
 
+# A player's state as Home Assistant shows it (off: the device is in standby or shut down)
+_PLAYER_STATES = {
+    PLAYING: MediaPlayerState.PLAYING,
+    PAUSED: MediaPlayerState.PAUSED,
+    BUFFERING: MediaPlayerState.BUFFERING,
+    IDLE: MediaPlayerState.IDLE,
+    SEARCHING: MediaPlayerState.IDLE,
+}
+_RUNNING = (PLAYING, PAUSED, BUFFERING)  # a track is loaded: its position means something
+# A position read again that is within this of what was counted on is not taken: Home Assistant counts on from the
+# time stamp, and taking every read would only write the same position again.
+POSITION_SLACK = 1.5  # s
+_BASE_FEATURES = (
+    MediaPlayerEntityFeature.PLAY
+    | MediaPlayerEntityFeature.PAUSE
+    | MediaPlayerEntityFeature.STOP
+    | MediaPlayerEntityFeature.NEXT_TRACK
+    | MediaPlayerEntityFeature.PREVIOUS_TRACK
+)
+
+
+def _player_in(data: DeviceData, function_id: str) -> PlayerInfo | None:
+    p = data.values.get(function_id)
+    return p if isinstance(p, PlayerInfo) else None
+
+
+class FunctionMediaPlayer(FunctionEntity, MediaPlayerEntity):
+    """A device's media player: what plays, its position and cover, its source; play, pause, stop, next, previous,
+    seek and select source. No volume, mute, on or off: those are entities of their own (``volume``, ``mute``,
+    ``standby``, ``shutdown``), so an automation's "volume to 100 %" can never reach a loudspeaker's top level.
+
+    Shown off while the device is in standby or shut down. Play and pause are sent only when the player's state
+    makes them right (the device may have one toggle for both): play never pauses, pause never plays.
+    """
+
+    _attr_media_content_type = MediaType.MUSIC
+    _attr_media_image_remotely_accessible = False  # Home Assistant fetches the cover itself (a local address)
+
+    def __init__(self, coordinator: StarpointCoordinator, function: Function, n: int | None = None) -> None:
+        super().__init__(coordinator, function, n)
+        # The source, when the device has the function: its options are the player's source list
+        source = coordinator.model.shown.get("source")
+        has_source = source is not None and source.options and "source" in coordinator.data.values
+        self._source: Function | None = source if has_source else None
+        self._attr_source_list = list(source.options) if self._source is not None and source is not None else None
+        self._seen: PlayerInfo | None = None  # the last player's part taken in
+        self._position: tuple[float, datetime] | None = None
+        self._take(self.player)
+
+    @property
+    def player(self) -> PlayerInfo | None:
+        return _player_in(self.coordinator.data, self.function.id)
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._take(self.player)
+        super()._handle_coordinator_update()
+
+    def _take(self, p: PlayerInfo | None) -> None:
+        """A part read: its position, with the time it was read, unless it only goes on as counted."""
+        if p == self._seen:
+            return  # the same reading (the data changed elsewhere): its position is as old as it was
+        before, self._seen = self._seen, p
+        if p is None or p.state not in _RUNNING or p.position is None:
+            self._position = None
+            return
+        now = dt_util.utcnow()
+        if before is not None and self._position is not None and before.state == p.state:
+            same_track = (before.title, before.artist, before.album, before.duration) == (
+                p.title,
+                p.artist,
+                p.album,
+                p.duration,
+            )
+            pos, at = self._position
+            counted = pos + ((now - at).total_seconds() if p.state == PLAYING else 0.0)
+            if same_track and abs(p.position - counted) <= POSITION_SLACK:
+                return
+        self._position = (p.position, now)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.player is not None
+
+    @property
+    def state(self) -> MediaPlayerState | None:
+        values = self.coordinator.data.values
+        if values.get("standby") or values.get("shutdown"):
+            return MediaPlayerState.OFF
+        p = self.player
+        return _PLAYER_STATES.get(p.state) if p is not None and p.state is not None else None
+
+    @property
+    def supported_features(self) -> MediaPlayerEntityFeature:
+        features = _BASE_FEATURES
+        p = self.player
+        if p is not None and p.seekable:
+            features |= MediaPlayerEntityFeature.SEEK
+        if self._source is not None:
+            features |= MediaPlayerEntityFeature.SELECT_SOURCE
+        return features
+
+    @property
+    def media_title(self) -> str | None:
+        p = self.player
+        return p.title if p is not None else None
+
+    @property
+    def media_artist(self) -> str | None:
+        p = self.player
+        return p.artist if p is not None else None
+
+    @property
+    def media_album_name(self) -> str | None:
+        p = self.player
+        return p.album if p is not None else None
+
+    @property
+    def media_duration(self) -> int | None:
+        p = self.player
+        return round(p.duration) if p is not None and p.duration is not None else None
+
+    @property
+    def media_position(self) -> int | None:
+        return round(self._position[0]) if self._position is not None else None
+
+    @property
+    def media_position_updated_at(self) -> datetime | None:
+        return self._position[1] if self._position is not None else None
+
+    @property
+    def media_image_url(self) -> str | None:
+        p = self.player
+        return p.cover if p is not None else None
+
+    @property
+    def source(self) -> str | None:
+        if self._source is None or self._attr_source_list is None:
+            return None
+        i = self.coordinator.data.values.get("source")
+        options = self._attr_source_list
+        return options[i] if isinstance(i, int) and 0 <= i < len(options) else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        p = self.player
+        return {"controller": p.controller} if p is not None else None
+
+    async def _action(self, action: str, value: float = 0, allowed: Callable[[PlayerInfo], bool] | None = None) -> None:
+        def ok(data: DeviceData) -> bool:
+            p = _player_in(data, self.function.id)
+            return p is not None and allowed is not None and allowed(p)
+
+        await self.coordinator.async_command(
+            Command(self.function.id, value, action=action), allowed=ok if allowed is not None else None
+        )
+
+    async def async_media_play(self) -> None:
+        # Only from paused, or from idle where play starts something: the device's play may be its pause too
+        await self._action("play", allowed=lambda p: p.state == PAUSED or (p.state == IDLE and p.play_from_idle))
+
+    async def async_media_pause(self) -> None:
+        await self._action("pause", allowed=lambda p: p.state in (PLAYING, BUFFERING))
+
+    async def async_media_stop(self) -> None:
+        await self._action("stop")
+
+    async def async_media_next_track(self) -> None:
+        await self._action("next")
+
+    async def async_media_previous_track(self) -> None:
+        await self._action("previous")
+
+    async def async_media_seek(self, position: float) -> None:
+        await self._action("seek", float(position))
+
+    async def async_select_source(self, source: str) -> None:
+        if self._source is None or self._attr_source_list is None or source not in self._attr_source_list:
+            raise ValueError(f"no source {source!r}")
+        await self.coordinator.async_command(Command(self._source.id, self._attr_source_list.index(source)))
+
+
 _CLASSES: dict[str, tuple[Platform, type[FunctionEntity]]] = {
     NUMBER: (Platform.NUMBER, FunctionNumber),
     SWITCH: (Platform.SWITCH, FunctionSwitch),
     SELECT: (Platform.SELECT, FunctionSelect),
     SENSOR: (Platform.SENSOR, FunctionSensor),
     BINARY_SENSOR: (Platform.BINARY_SENSOR, FunctionBinarySensor),
+    MEDIA_PLAYER: (Platform.MEDIA_PLAYER, FunctionMediaPlayer),
 }
 
 
@@ -180,6 +373,8 @@ def build_entities(coordinator: StarpointCoordinator) -> dict[Platform, list[Ent
             continue
         if function.listed_option is not None and not data.options.get(function.id):
             continue
+        if function.platform == SELECT and function.listed_option is None and not function.options:
+            continue  # a select with fixed options its model does not give
         platform, cls = _CLASSES[function.platform]
         items = range(1, len(value) + 1) if function.numbered else (None,)
         out.setdefault(platform, []).extend(cls(coordinator, function, n) for n in items)

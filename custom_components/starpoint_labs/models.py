@@ -50,6 +50,9 @@ MODELS: dict[str, Model] = {
                 "mode_name": {"name": "output_group_mode_name"},
                 "input_signal": {"name": "spdif_locked"},
                 "input_format": {"name": "spdif_input_sample_rate"},
+                # Firmware 20.17 on (new in 0.4.0; v13.40 had neither entity): the DSP's two sources, by src.s
+                "source": {"options": ("S/PDIF", "Network")},
+                "player": {"name": "network_player"},
             },
         ),
     )
