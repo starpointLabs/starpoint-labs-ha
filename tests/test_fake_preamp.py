@@ -236,3 +236,103 @@ async def test_player_not_started(player: FakePreamp) -> None:
     assert "s" in state["src"] and "p" not in state["src"]
     code, _ = await _get(player, "/dsp/set/np:1")
     assert code == 400
+
+
+# ------------------------------------------------------------------------- USB and plain play and pause (20.71)
+@pytest.fixture
+async def usb():
+    f = FakePreamp(firmware="20.71")
+    await f.start()
+    yield f
+    await f.stop()
+
+
+async def test_20_71_answers_as_recorded(usb: FakePreamp) -> None:
+    _, state = await _get(usb, "/dsp/state")
+    assert _no_tag(state) == _no_tag(load_recorded("state.json", "20.71"))
+    _, poll = await _get(usb, "/dsp/poll/9")
+    assert _no_tag(poll) == _no_tag(load_recorded("poll_9.json", "20.71"))
+    _, np = await _get(usb, "/dsp/np")
+    assert np == load_recorded("np.json", "20.71")
+    assert list(np["src"]) == ["s", "tone", "n", "u", "p"]  # the firmware's order
+    assert np["src"]["u"] == {"c": 1, "s": 0, "r": 48000, "p": 0, "n": "Not streaming"}
+    assert np["src"]["p"]["pp"] == 1
+
+
+async def test_the_usb_part_moves_neither_r_nor_nr(usb: FakePreamp) -> None:
+    _, before = await _get(usb, "/dsp/poll/9")
+    usb.set_usb(s=1, r=96000)
+    _, after = await _get(usb, "/dsp/poll/9")
+    assert after == before  # nothing in the status, nor its tag
+    _, np = await _get(usb, "/dsp/np")
+    assert np["src"]["u"] == {"c": 1, "s": 1, "r": 96000, "p": 1, "n": "96 kHz · 24-bit"}  # USB chosen: plays
+    usb.set_usb(c=0)
+    _, np = await _get(usb, "/dsp/np")
+    assert np["src"]["u"]["n"] == "No computer" and np["src"]["u"]["c"] == 0
+
+
+async def test_src_3_is_taken_with_no_computer_and_in_standby(usb: FakePreamp) -> None:
+    await _get(usb, "/dsp/set/src:0")
+    usb.set_usb(c=0)
+    await _get(usb, "/dsp/set/standby:1")
+    r0 = usb.state["r"]
+    code, body = await _get(usb, "/dsp/set/src:3")
+    assert (code, body) == (200, {"r": r0 + 1})
+    assert usb.state["src"]["s"] == 3
+    for cmd, s in (("src:2", 0), ("src:2", 1), ("src:2", 3)):  # the step: S/PDIF, Network, USB
+        await _get(usb, f"/dsp/set/{cmd}")
+        assert usb.state["src"]["s"] == s
+    await _get(usb, "/dsp/set/shutdown:1")
+    code, body = await _get(usb, "/dsp/set/src:3")
+    assert (code, body) == (409, {"err": "shutdown"})
+    _, state = await _get(usb, "/dsp/state")
+    assert state["src"]["u"]["c"] == 0  # shut down: the device has left the computer
+    code, _ = await _get(usb, "/dsp/set/src:4")
+    assert code == 409
+
+
+async def test_choosing_usb_stops_the_player(usb: FakePreamp) -> None:
+    await _get(usb, "/dsp/set/src:1")
+    usb.play_track(0)
+    nr = usb.state["nr"]
+    await _get(usb, "/dsp/set/src:3")
+    assert usb.player["st"] == "Idle" and usb.state["nr"] > nr
+
+
+async def test_plain_play_and_pause_do_only_what_they_say(usb: FakePreamp) -> None:
+    usb.play_track(0)
+    r0 = usb.state["r"]
+    code, body = await _get(usb, "/dsp/set/np:6")
+    assert (code, body) == (200, {"r": r0, "ok": 1})
+    assert usb.player["st"] == "Playing" and usb.transport[-1] == "nothing"  # already playing
+    await _get(usb, "/dsp/set/np:7")
+    assert usb.player["st"] == "Paused"
+    await _get(usb, "/dsp/set/np:7")
+    assert usb.player["st"] == "Paused" and usb.transport[-1] == "nothing"
+    await _get(usb, "/dsp/set/np:6")
+    assert usb.player["st"] == "Playing"
+    assert usb.state["r"] == r0
+
+
+async def test_a_command_that_cannot_be_carried_out_is_dropped(usb: FakePreamp) -> None:
+    usb.set_player(sv="")  # no Lyrion server
+    code, body = await _get(usb, "/dsp/set/np:6")
+    assert (code, body["ok"], body["why"]) == (200, 0, "no Lyrion server")
+    usb.set_player(c="radio", st="Idle", ri=-1, t="", ar="", al="", d=0.0, cv="")
+    _, body = await _get(usb, "/dsp/set/np:1")
+    assert (body["ok"], body["why"]) == (0, "no station on")
+    await _get(usb, "/dsp/set/np:2")  # the next station starts playing: nothing was kept
+    assert usb.player["st"] == "Playing"
+    _, body = await _get(usb, "/dsp/set/seek:10")
+    assert (body["ok"], body["why"]) == (0, "a live stream")
+    _, body = await _get(usb, "/dsp/set/mute:1")
+    assert "ok" not in body  # no np or seek: as before
+
+
+async def test_20_27_has_no_plain_keys(player: FakePreamp) -> None:
+    player.play_track(0)
+    for cmd in ("np:6", "np:7"):
+        code, body = await _get(player, f"/dsp/set/{cmd}")
+        assert (code, body) == (400, {"err": "bad"})
+    _, np = await _get(player, "/dsp/np")
+    assert "u" not in np["src"] and "pp" not in np["src"]["p"]

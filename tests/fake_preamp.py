@@ -1,11 +1,14 @@
 """A fake DSP Preamp: answers /dsp/state, /dsp/poll/<page> and /dsp/set/<commands> as firmware 20.04 does
-(the default), as 20.08 does (``firmware="20.08"``: push) or as 20.27 does (``firmware="20.27"``: push and the
-network player, ``/dsp/np``), for the keys the integration uses.
+(the default), as 20.08 does (``firmware="20.08"``: push), as 20.27 does (``firmware="20.27"``: push and the
+network player, ``/dsp/np``, play and pause one toggle) or as 20.71 does (``firmware="20.71"``: also USB as the
+third source, the USB part ``src.u``, plain play ``np:6`` and pause ``np:7`` announced by ``src.p.pp``, and a
+transport command that cannot be carried out now dropped, with ``ok`` and ``why`` in the answer), for the keys the
+integration uses.
 
-Built from the replies recorded from board 1 (tests/recorded/20.04/, 20.08/ and 20.27/) and from the firmware's
-behaviour as docs/interface.md describes it (section 10 for the player). It keeps state, so a command changes
-what the next state shows, and it can be slow, answer 503, send a bad reply, drop the connection (a restart) or
-stop listening.
+Built from the replies recorded from board 1 (tests/recorded/20.04/, 20.08/, 20.27/ and 20.71/) and from the
+firmware's behaviour as docs/interface.md describes it (section 10 for the player and USB). It keeps state, so a
+command changes what the next state shows, and it can be slow, answer 503, send a bad reply, drop the connection (a
+restart) or stop listening.
 
 Run on its own, to point a real Home Assistant at it:
 
@@ -30,7 +33,7 @@ from typing import Any
 from aiohttp import web
 
 RECORDED = Path(__file__).parent / "recorded"
-FIRMWARES = ("20.04", "20.08", "20.27")  # the recordings there
+FIRMWARES = ("20.04", "20.08", "20.27", "20.71")  # the recordings there
 
 MV_MIN = -80.0  # the lowest master volume
 OG_MIN, OG_MAX = -20.0, 6.0  # a group trim's range
@@ -95,6 +98,15 @@ class FakePreamp:
         src = base.get("src")
         self.has_player = isinstance(src, dict) and isinstance(src.get("p"), dict)
         self.player_started = self.has_player  # False: the player has not started (no p, np and seek refused)
+        # 20.34 on: np:6 / np:7 (20.28 on) announced by "pp"; a transport command that cannot be carried out now
+        # dropped, the answer saying so. 20.37 on (the 20.71 recording): USB, src:3 and the USB part. Older: none.
+        newer = float(firmware) >= 20.34
+        usb = float(firmware) >= 20.37
+        self.has_usb = usb  # src:3 taken, src:2 steps through USB
+        self.usb_started = usb and isinstance(src, dict) and isinstance(src.get("u"), dict)  # src.u reported
+        self.plain_keys = newer  # np:6 and np:7 taken
+        self.drops = newer  # a command that cannot be carried out now: dropped, {"ok":0,"why":...}
+        self._np_result: tuple[int, str] | None = None  # this request's np / seek: (1, "") taken, (0, why) dropped
         self._e_at = time.monotonic()  # when "e" was last set: while playing it runs on, as the player counts it
         self.player_delay = 0.0  # seconds before a transport command shows (Lyrion takes ~0.4 s)
         self.pending_radio_toggle = False  # np:1 on the radio with no station on: kept, toggles the next start
@@ -224,11 +236,15 @@ class FakePreamp:
         return self.state["src"]["p"]
 
     def src_reply(self) -> dict[str, Any] | None:
-        """``src`` as the preamp builds it: ``p`` only while the player runs, ``e`` counted on while it plays."""
+        """``src`` as the preamp builds it: ``u`` once the USB device has started, ``p`` only while the player runs,
+        ``e`` counted on while it plays."""
         src = self.state.get("src")
         if not isinstance(src, dict):
             return None
         out = copy.deepcopy(src)
+        out.pop("u", None)
+        if self.usb_started:
+            out = {"s": out["s"], "tone": out["tone"], "n": out["n"], "u": self.usb_reply(), **out}
         if self.has_player:
             if not self.player_started:
                 out.pop("p", None)
@@ -237,6 +253,26 @@ class FakePreamp:
                 if p["st"] == "Playing":
                     p["e"] = round(p["e"] + (time.monotonic() - self._e_at), 1)
         return out
+
+    def usb_reply(self) -> dict[str, Any]:
+        """``src.u``: c a computer has the device configured (none while shut down), s it streams, r the rate, p it
+        plays (USB chosen), n the rate line."""
+        u = self.state["src"]["u"]
+        c = 1 if u["c"] and not self.state["sd"] else 0
+        s = 1 if c and u["s"] else 0
+        if not c:
+            n = "No computer"
+        elif not s:
+            n = "Not streaming"
+        else:
+            r = u["r"]
+            n = (f"{r // 1000} kHz" if r % 1000 == 0 else f"{r // 1000}.{r % 1000 // 100} kHz") + " \u00b7 24-bit"
+        return {"c": c, "s": s, "r": u["r"], "p": 1 if s and self.state["src"]["s"] == 3 else 0, "n": n}
+
+    def set_usb(self, **keys: Any) -> None:
+        """A change of the USB device (a computer attached or gone, a stream started, stopped or at another rate):
+        ``c``, ``s``, ``r``. Moves neither ``r`` nor ``nr``, as on the preamp."""
+        self.state["src"]["u"].update(keys)
 
     def np_reply(self) -> dict[str, Any]:
         return {"nr": self.state["nr"], "src": self.src_reply()}
@@ -260,10 +296,30 @@ class FakePreamp:
         tr = self.playlist[self.track]
         self.set_player(st="Playing", c=c, e=e, f="FLAC 44.1/16", **tr)
 
+    def _dropped(self, c: int) -> str | None:
+        """20.34 on: why np:<c> (0: seek) cannot be carried out now, or None (docs/interface.md, section 10)."""
+        p = self.player
+        if p["c"] == "radio":
+            if c == 0:
+                return "a live stream"
+            if c in (1, 6, 7) and p["st"] not in ("Playing", "Paused", "Buffering"):
+                return "no station on"
+            return None
+        if p["c"] in ("lms", "") and not p["sv"]:
+            return "no Lyrion server"
+        return None
+
     def _transport(self, c: int) -> None:
-        """What the player does with np:<c>, by who has it (docs/interface.md, section 10)."""
+        """What the player does with np:<c>, by who has it (docs/interface.md, section 10). Plain play (6) and pause
+        (7) do nothing where the player is already so."""
         p = self.player
         who, st = p["c"], p["st"]
+        going = st in ("Playing", "Buffering")
+        if (c == 6 and going) or (c == 7 and not going):
+            self.transport.append("nothing")
+            return
+        if c in (6, 7):
+            c = 1  # what is left is the toggle's own case
         if who == "radio":
             if c == 1:
                 if st in ("Playing", "Buffering"):
@@ -334,6 +390,7 @@ class FakePreamp:
     # ------------------------------------------------------------------ commands
     def handle_set(self, cmds: str) -> int:
         """0 = applied, 2 = bad (400), 3 = shut down (409), as the preamp answers."""
+        self._np_result = None
         if self.refuse_all_sets:
             return 2
         anything = False
@@ -379,18 +436,34 @@ class FakePreamp:
                 if self.active["mv"] > 0.0:
                     self.active["mv"] = 0.0  # a master above 0 dB comes back to 0 dB on a preset recall
         elif key == "src":
-            if iv < 0 or iv > 2 or "src" not in self.state:
+            if iv < 0 or iv > (3 if self.has_usb else 2) or "src" not in self.state:
                 return False
             s = self.state["src"]
-            s["s"] = (s["s"] ^ 1) if iv == 2 else iv
+            if iv == 2:  # a step: S/PDIF, Network (, USB)
+                iv = 1 if s["s"] == 0 else 3 if s["s"] == 1 and self.has_usb else 0
+            started = self.has_player and self.player_started
+            playing = started and self.player["st"] in ("Playing", "Paused", "Buffering")
+            if iv == 3 and iv != s["s"] and playing:  # choosing USB stops what the network player plays
+                if self.player["c"] == "radio":
+                    self._later("stop", st="Idle", ri=-1, e=0.0)
+                else:
+                    self._later("stop", st="Idle", e=0.0)
+            s["s"] = iv
         elif key in ("np", "seek", "ra"):
             if not (self.has_player and self.player_started):
                 return False
             if key == "np":
-                if iv not in (1, 2, 3, 5):
+                if iv not in ((1, 2, 3, 5, 6, 7) if self.plain_keys else (1, 2, 3, 5)):
                     return False
                 p = self.player
-                if p["c"] == "radio" and iv != 1:
+                if self.drops:
+                    radio_own = p["c"] == "radio" and iv in (2, 3, 5)  # the station list's own commands
+                    why = None if radio_own else self._dropped(iv)
+                    self._np_result = (0, why) if why else (1, "")
+                    if why:
+                        self.transport.append("dropped")
+                        return True
+                if p["c"] == "radio" and iv not in (1, 6, 7):
                     if iv == 5:
                         self._later("stop", st="Idle", ri=-1, e=0.0)
                     else:
@@ -402,6 +475,12 @@ class FakePreamp:
             if key == "seek":
                 if not (0.0 <= v <= 86400.0):
                     return False
+                if self.drops:
+                    why = self._dropped(0)
+                    self._np_result = (0, why) if why else (1, "")
+                    if why:
+                        self.transport.append("dropped")
+                        return True
                 if self.player["c"] != "radio":
                     self._later("seek", e=_round01(v))
                 return True  # seek does not raise r
@@ -531,7 +610,11 @@ class FakePreamp:
                 return reply(409, {"err": "shutdown"})
             if r == 2:
                 return reply(400, {"err": "bad"})
-            return reply(200, {"r": self.state["r"]})
+            body: dict[str, Any] = {"r": self.state["r"]}
+            if self._np_result is not None:  # 20.34 on: whether the player took an np / seek
+                ok, why = self._np_result
+                body.update({"ok": 1} if ok else {"ok": 0, "why": why})
+            return reply(200, body)
         return reply(404, {"err": "not found"})
 
     # ------------------------------------------------------------------ push: /dsp/wait/<tag>
@@ -706,8 +789,9 @@ async def _main() -> None:
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--delay", type=float, default=0.0, help="seconds before each reply")
     ap.add_argument("--model", action="store_true", help='report "model" and "api" as firmware 20.06 will')
+    ap.add_argument("--firmware", default="20.04", choices=FIRMWARES, help="answer as this recorded firmware")
     args = ap.parse_args()
-    fake = FakePreamp(report_model=args.model)
+    fake = FakePreamp(report_model=args.model, firmware=args.firmware)
     fake.delay = args.delay
     await fake.start(args.host, args.port)
     print(f"Fake DSP Preamp on http://{fake.address}/dsp/state (Ctrl+C stops it)")
