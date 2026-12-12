@@ -237,8 +237,9 @@ class FunctionMediaPlayer(FunctionEntity, MediaPlayerEntity):
     seek and select source. No volume, mute, on or off: those are entities of their own (``volume``, ``mute``,
     ``standby``, ``shutdown``), so an automation's "volume to 100 %" can never reach a loudspeaker's top level.
 
-    Shown off while the device is in standby or shut down. Play and pause are sent only when the player's state
-    makes them right (the device may have one toggle for both): play never pauses, pause never plays.
+    Shown off while the device is in standby or shut down. Play never pauses, pause never plays: where the device says
+    it has a play and a pause that each do only that, they are sent as they are, with no read first; elsewhere (the
+    device may have one toggle for both) only when the player's state makes them right.
     """
 
     _attr_media_content_type = MediaType.MUSIC
@@ -358,20 +359,36 @@ class FunctionMediaPlayer(FunctionEntity, MediaPlayerEntity):
         p = self.player
         return {"controller": p.controller} if p is not None else None
 
-    async def _action(self, action: str, value: float = 0, allowed: Callable[[PlayerInfo], bool] | None = None) -> None:
+    async def _action(
+        self,
+        action: str,
+        value: float = 0,
+        allowed: Callable[[PlayerInfo], bool] | None = None,
+        plain: bool = False,
+    ) -> None:
         def ok(data: DeviceData) -> bool:
             p = _player_in(data, self.function.id)
             return p is not None and allowed is not None and allowed(p)
 
         await self.coordinator.async_command(
-            Command(self.function.id, value, action=action), allowed=ok if allowed is not None else None
+            Command(self.function.id, value, action=action, plain=plain), allowed=ok if allowed is not None else None
         )
 
+    def _plain(self) -> bool:
+        p = self.player
+        return p is not None and p.plain_play_pause
+
     async def async_media_play(self) -> None:
+        if self._plain():
+            await self._action("play", plain=True)  # the device's own play: it never pauses
+            return
         # Only from paused, or from idle where play starts something: the device's play may be its pause too
         await self._action("play", allowed=lambda p: p.state == PAUSED or (p.state == IDLE and p.play_from_idle))
 
     async def async_media_pause(self) -> None:
+        if self._plain():
+            await self._action("pause", plain=True)  # the device's own pause: it never plays
+            return
         await self._action("pause", allowed=lambda p: p.state in (PLAYING, BUFFERING))
 
     async def async_media_stop(self) -> None:

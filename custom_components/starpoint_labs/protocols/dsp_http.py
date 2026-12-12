@@ -104,6 +104,8 @@ class Key:
     ``part``: also in the part's own reply (``/dsp/np``), which is read when its revision ``nr`` moves.
     ``player``: the value is a player's object, read as ``_player`` reads it; ``actions`` its commands, per action
     of ``functions.PLAYER_ACTIONS`` (``{value}``: the action's value). Two actions with one command are a toggle.
+    ``plain_actions``: commands for play and pause that each do only what they say, there where the player's object
+    has ``plain_key`` at 1 (the device says so); a command sent as plain (``Command.plain``) takes them.
     """
 
     path: str
@@ -117,6 +119,8 @@ class Key:
     part: bool = False
     player: bool = False
     actions: Mapping[str, str] | None = None
+    plain_key: str | None = None
+    plain_actions: Mapping[str, str] | None = None
 
 
 # The DSP Preamp's keys (docs/interface.md, section 1): the defaults for every model on dsp-http.
@@ -135,7 +139,8 @@ DEFAULT_KEYS: dict[str, Key] = {
     "input_format": Key("s", status=True),
     # 20.17 on (docs/interface.md, section 10). The source only with the player: 20.16 and older report src.s with
     # no player behind "Network". The sources by src.s: 0, 1, and 3 (USB, 20.37 on) only where the state reports the
-    # USB part src.u. 2 is the firmware's step, never a source. np:1 is the firmware's play/pause toggle.
+    # USB part src.u. 2 is the firmware's step, never a source. np:1 is the firmware's play/pause toggle; np:6 play
+    # and np:7 pause do only what they say (20.28 on), and src.p.pp says so (20.34 on): used only where it does.
     "source": Key(
         "src.s", command="src:{value}", requires="src.p", part=True, values=(0, 1, 3), offered_with={3: "src.u"}
     ),
@@ -154,6 +159,8 @@ DEFAULT_KEYS: dict[str, Key] = {
             "stop": "np:5",
             "seek": "seek:{value:.1f}",
         },
+        plain_key="pp",
+        plain_actions={"play": "np:6", "pause": "np:7"},
     ),
 }
 
@@ -202,8 +209,10 @@ def _cover(p: Mapping[str, Any], controller: str | None) -> str | None:
     return f"{base}/music/{quote(cv, safe='')}/cover_{COVER_SIZE}_o" if cv else None
 
 
-def _player(p: Any) -> PlayerInfo:
-    """``src.p``, the network player (firmware 20.17 on), in the integration's terms."""
+def _player(p: Any, key: Key | None = None) -> PlayerInfo:
+    """``src.p``, the network player (firmware 20.17 on), in the integration's terms. ``key``: the player's key
+    (default: the DSP Preamp's), for its plain play and pause."""
+    key = key if key is not None else DEFAULT_KEYS["player"]
     if not isinstance(p, Mapping):
         raise DeviceBadReplyError("the player's part is not an object")
     controller = _CONTROLLERS.get(p.get("c"))  # type: ignore[arg-type]
@@ -223,6 +232,7 @@ def _player(p: Any) -> PlayerInfo:
         cover=_cover(p, controller),
         seekable=controller in (LYRION, UPNP) and duration is not None,
         play_from_idle=from_idle,
+        plain_play_pause=bool(key.plain_key and key.plain_actions) and p.get(key.plain_key or "") == 1,
     )
 
 
@@ -378,7 +388,7 @@ class DspHttpDevice(_Http):
                 continue
             if key.player:
                 try:
-                    value = _player(value)
+                    value = _player(value, key)
                 except DeviceBadReplyError as err:
                     raise DeviceBadReplyError(f"{self.host}: {err}") from err
             if key.options is not None:
@@ -469,6 +479,10 @@ class DspHttpDevice(_Http):
             actions = key.actions if key is not None else None
             if command.action not in PLAYER_ACTIONS or not actions or command.action not in actions:
                 raise ValueError(f"{command.function}: no action {command.action!r}")
+            if command.plain:  # never the toggle in its place
+                actions = key.plain_actions if key is not None else None
+                if not actions or command.action not in actions:
+                    raise ValueError(f"{command.function}: no plain {command.action!r}")
             v = command.value
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
                 raise ValueError(f"{command.function}: {v!r}")

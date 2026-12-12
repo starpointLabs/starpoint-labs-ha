@@ -88,13 +88,15 @@ class Command:
     The value is a number for a number, a bool for a switch, and the option's index (0 for the first) for a
     select. ``index`` is the item (1 for the first) of a numbered function, None otherwise. ``action`` is one of a
     function's actions (``functions.PLAYER_ACTIONS`` for a player), with its value where it takes one (seek: the
-    position, s); None for a plain change.
+    position, s); None for a plain change. ``plain``: a play or pause sent as the device's command that does only
+    that (``PlayerInfo.plain_play_pause``), never its toggle.
     """
 
     function: str
     value: float | int | bool = 0
     index: int | None = None
     action: str | None = None
+    plain: bool = False
 
 
 # A player's states, as a protocol reports them. SEARCHING: the player has started but has nothing to play from
@@ -119,6 +121,9 @@ class PlayerInfo:
     cover: str | None = None  # an address on the owner's network that Home Assistant fetches itself; None: none
     seekable: bool = False  # a seek is carried out (a track of known length, not a live stream)
     play_from_idle: bool = False  # play in IDLE starts something (a server's playlist, an app's track)
+    # The device says it has a play that never pauses and a pause that never plays: they are sent as they are, with
+    # no read first. False: play and pause may be one toggle, sent only where the state makes them right.
+    plain_play_pause: bool = False
 
 
 @dataclass(frozen=True)

@@ -78,7 +78,7 @@ above; only the default shown names are generic. The DSP Preamp's registry entry
 | `input_signal` | binary sensor | Input Signal | SPDIF Locked | status `k` | none | `_input_signal` |
 | `input_format` | sensor | Input Format | SPDIF Input Sample Rate | status `s` | none | `_input_format` |
 | `source` | select (the model's source list, of which the device may offer only some) | Source | Source | state `src.s`, only with `src.p` (section 10) | `src:<0/1/3>` | `_source` |
-| `player` | media player | Player | Network Player | state `src.p`, then `/dsp/np` when `nr` moves (section 10) | `np:1`, `np:2`, `np:3`, `np:5`, `seek:<s>` | `_player` |
+| `player` | media player | Player | Network Player | state `src.p`, then `/dsp/np` when `nr` moves (section 10) | `np:6` and `np:7` where `src.p.pp` is 1, else `np:1`; `np:2`, `np:3`, `np:5`, `seek:<s>` | `_player` |
 | `usb_format` | sensor | USB Format | USB Input Sample Rate | state `src.u.n`, and `/dsp/np` (section 10) | none | `_usb_format` |
 
 - **Which a device gets:** a function's entity exists when the first state and status of a set-up carry its
@@ -583,6 +583,9 @@ read it (every 2 s while playing), the others the player's own state. So where `
 `np:1` for **play only when the player is `Paused`, or `Idle` with Lyrion or UPnP**, and for **pause only when it is
 `Playing` or `Buffering`**; otherwise it sends nothing (play on an idle radio would pause the next station). Before it decides, it reads `/dsp/np` again if the last status it has
 shows an `nr` newer than the player part it holds, and, while it polls (no push), it reads the status first.
+**Where `pp` is 1** (0.4.1 on) it sends play as `np:6` and pause as `np:7`, as they are, from every state, with no
+read first: the firmware does nothing where the player is already so. It never sends `np:1` there. No version
+numbers are compared: a 20.28 to 20.33 player, which has the keys but does not say so, gets the guarded `np:1`.
 
 **Lyrion with no server.** Up to 20.33 a command for Lyrion (`np`, `seek`) while no server is connected is kept by
 the player and sent when a server connects, possibly much later; the radio keeps an `np:1` sent with no station
@@ -653,5 +656,8 @@ attributes. `CONFIRM`: `cover_150x150_o` is the page's size; Lyrion makes any si
   `/dsp/np` read:** a change of the USB part moves neither `r` nor `nr` (above), so the integration reads nothing
   for it, and no timer reads it. It follows at the next change of anything else (a setting, the player, the rate
   the DSP measures while USB plays), and at once after any command.
+- **Plain play and pause** where the player's part has `pp` 1 (20.34 on): play is `np:6`, pause is `np:7`, sent at
+  once with no read first; the part is read once after it, as after every player command. Elsewhere 0.4.0's
+  guarded `np:1` stays (above).
 - **The media player while USB is the source** is as it is while S/PDIF is: the network player, with what it last
   played (choosing USB stops it, so it is idle). Its source list gains USB where the select does.
