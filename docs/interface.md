@@ -1,9 +1,9 @@
 # The preamp's HTTP interface, as the integration uses it
 
-Written 2026-12-09 for integration 0.1.0, updated for 0.2.0, 0.3.0 and 0.4.0. What the DSP Preamp's firmware
-does on its `/dsp/` interface (20.04 to 20.27), and what each entity was under the preamp's earlier ESPHome
-firmware (v13.40), whose names and behaviour the integration keeps. The source and the network player (section
-10) are new in 0.4.0: v13.40 had no such entities.
+Written 2026-12-09 for integration 0.1.0, updated for 0.2.0, 0.3.0, 0.4.0 and 0.4.1. What the DSP Preamp's
+firmware does on its `/dsp/` interface (20.04 to 20.71), and what each entity was under the preamp's earlier
+ESPHome firmware (v13.40), whose names and behaviour the integration keeps. The source and the network player
+(section 10) are new in 0.4.0, USB as a source and plain play and pause in 0.4.1: v13.40 had no such entities.
 
 Real replies recorded from board 1, read only, are in `tests/recorded/20.04/`, `tests/recorded/20.08/` and
 `tests/recorded/20.27/`.
@@ -452,9 +452,17 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
 
 ## 10. The source and the network player (firmware 20.17 on; integration 0.4.0)
 
-From firmware 20.17 the DSP Preamp has a network player: Lyrion, internet radio, a UPnP renderer. 20.27 was read
-on board 1 for this section (recorded in `tests/recorded/20.27/`); the behaviour is from the firmware's source.
-v13.40 had no source or media player entity, so there is nothing of v13.40's to match.
+From firmware 20.17 the DSP Preamp has a network player: Lyrion, internet radio, a UPnP renderer. From 20.37 it is
+also a USB audio device, and USB is a third source. 20.27 and 20.71 were read on board 1 for this section; the
+behaviour is from the firmware's source. v13.40 had no source or media player entity, so there is nothing of
+v13.40's to match.
+
+| Firmware | What this section's keys and commands add |
+|---|---|
+| 20.17 | `src.p` (the player), `nr`, `/dsp/np`; `src:0`, `src:1`, `np:1`, `np:2`, `np:3`, `np:5`, `seek` |
+| 20.28 | `np:6` (play) and `np:7` (pause), which do only what they say; not yet announced in the state |
+| 20.34 | `src.p.pp`, which says `np:6` and `np:7` are there. A transport command that cannot be carried out now is dropped, and the `np` / `seek` answer says so (`ok`, `why`) |
+| 20.37 | USB: `src.s` 3, `src:3`, `src:2` stepping through three sources, the USB part `src.u` (20.35 and 20.36 have the USB device but report none of it) |
 
 ### Where they are
 
@@ -468,9 +476,10 @@ v13.40 had no source or media player entity, so there is nothing of v13.40's to 
 
 | Key | Type | What it is; what the integration does with it |
 |---|---|---|
-| `src.s` | 0, 1 | The source the DSP plays: 0 S/PDIF, 1 the network player. **The `source` select** |
+| `src.s` | 0, 1, 3 | The source the DSP plays: 0 S/PDIF, 1 the network player, 3 USB (20.37 on). 2 is never reported (it is the step command, below). **The `source` select** |
 | `src.tone` | number | The test tone's rate, 0 off. −1 means no player output (20.16 and older, which have `src.s` and `n` but no player). Not used |
-| `src.n` | text | The network stream's rate as the DSP measures it (`No stream`, `44.1 kHz`). Not used |
+| `src.n` | text | The rate of the stream the preamp sends its DSP, as the DSP measures it (`No stream`, `44.1 kHz`): the network player's, and USB's while USB is the source (both reach the DSP on the same input). Its clock runs on between streams, so it keeps the last rate (`192 kHz` with USB chosen and nothing streaming). Not used |
+| `src.u` | object | The USB audio device (20.37 on): present from the moment the device has started (just after the web server, at each start of the firmware) and from then on, in standby and when shut down too; absent on older firmware. Below |
 | `src.p` | object | The network player. **Present only while the player runs**: absent on firmware without it (20.16 and older), and absent while the player has not started. `src` as a whole is absent without the licence key (M6) and when the DSP program has no source select |
 | `p.st` | text | The player's state: `Off`, `Searching`, `Idle`, `Buffering`, `Playing`, `Paused` (the firmware's six; there is no `Stopped`). `Idle` keeps the last track's text |
 | `p.c` | text | Who has the player: `lms` (Lyrion), `dlna` (a UPnP app), `radio`, or empty (nobody yet since the start) |
@@ -485,6 +494,21 @@ v13.40 had no source or media player entity, so there is nothing of v13.40's to 
 | `p.ly`, `p.dl`, `p.ra` | 0, 1 | Lyrion, the UPnP renderer, the radio switched on. Not used |
 | `p.ri`, `p.rv`, `p.rm`, `p.pm`, `p.rw` | | The station playing, the station list's revision, why the station stopped, why the last track was not played, the station's website. Not used |
 | `p.v`, `p.lp` | 0, 1 | Lyrion's volume link, Lyrion sends PCM. Not used |
+| `p.pp` | 1 | 20.34 on: plain play `np:6` and plain pause `np:7` are there (they are from 20.28, but 20.28 to 20.33 do not say so). Absent before 20.34 |
+
+`src.u`, the USB audio device (20.37 on), as recorded on 20.71:
+
+```
+"u":{"c":1,"s":0,"r":48000,"p":0,"n":"Not streaming"}
+```
+
+| Key | Type | What it is |
+|---|---|---|
+| `u.c` | 0, 1 | A computer has the device configured (attached and set up). 0 with no computer, and while shut down (the device leaves the computer then) |
+| `u.s` | 0, 1 | The computer streams to it |
+| `u.r` | number | The stream's rate, Hz (44100 to 192000); while nothing streams, the last one the computer set (48000 seen on 20.71) |
+| `u.p` | 0, 1 | The stream plays: USB is the source and the output is USB's |
+| `u.n` | text | The rate line, as the panel shows it: `192 kHz · 24-bit` while the computer streams, else `Not streaming`, or `No computer` |
 
 ### `nr`, the player's revision
 
@@ -501,6 +525,15 @@ v13.40 had no source or media player entity, so there is nothing of v13.40's to 
 - `r` is not raised by the player's changes, nor by `np` and `seek` (below): only `src`, `ra` and the other
   settings raise it.
 
+### What a change of the USB part moves
+
+**Neither `r` nor `nr`, and the USB part is not in the status,** so a computer attaching or leaving, a stream
+starting or stopping, or its rate changing ends no held wait and shows in no poll. `src.u` is read again only with
+the state (when `r` moves) or with `/dsp/np` (when `nr` moves). One path moves `nr` all the same: while USB is the
+source, a stream at another rate changes the rate the DSP measures (`src.n`), and that raises `nr` like any other
+change of `src.n`. A stream that starts or stops at the rate already set, or anything that happens while another
+source plays, moves nothing.
+
 ### `GET /dsp/np`
 
 `{"nr":<n>,"src":{…as in the state…}}`, about 300 bytes (315 measured on 20.27, Lyrion idle), under the same lock as
@@ -511,41 +544,57 @@ firmware 20.16 and older. It changes nothing and sets nothing off.
 
 | Command | What it does | Answer |
 |---|---|---|
-| `src:0`, `src:1` (`src:2` toggles) | The source: S/PDIF, the network player. A note on the front panel. Raises `r` | `{"r":…}`; 400 for another value or without the licence key |
+| `src:0`, `src:1`, `src:3` (20.37 on) | The source: S/PDIF, the network player, USB. A note on the front panel. Raises `r`, also when the source chosen is the one already playing | `{"r":…}`; 400 for another value, and for every value without the licence key (then `src` is absent from the state); 409 when shut down |
+| `src:2` | Steps the source: S/PDIF, Network, then USB (20.37 on; before, S/PDIF and Network) | the same |
 | `np:1` | **Play / pause: a toggle, in every case** (below) | `{"r":…}` (`r` unchanged); 400 when the player has not started |
+| `np:6`, `np:7` (20.28 on) | **Play, pause:** each only what it says (below) | the same; 400 before 20.28 |
 | `np:2`, `np:3` | Next, previous (below) | the same |
 | `np:5` | Stop (below) | the same |
 | `seek:<s>` | Jump to that position of the track, s (0 to 86400, decimals taken) | the same; 400 outside that range or when the player has not started |
 
-`np:4` and any other value: 400. What each does, by who has the player (the firmware's source):
+`np:4` and any other value: 400. From 20.34 the answer to a request with `np` or `seek` adds whether the player took
+it: `{"r":…,"ok":1}`, or `{"r":…,"ok":0,"why":"no Lyrion server"}` (also `"no station on"`, `"a live stream"`),
+still with HTTP 200 (below). With several in one request the last decides.
+
+**`src:3`, USB, is taken whatever USB is doing:** with no computer attached, with nothing streaming, in standby, and
+on a firmware whose USB device has not started; as on the front panel, USB is then chosen and silent. Choosing USB
+stops what the network player plays (Lyrion and UPnP as `np:5` does, the radio's station stops), so the player's
+state moves and `nr` with it. A track the network player starts later switches the source back to Network. The only
+refusals are those of every `src`: 400 without the licence key, 409 when shut down.
+
+What each does, by who has the player (the firmware's source):
 
 | | Lyrion (`lms`, or nobody yet) | UPnP (`dlna`) | Radio |
 |---|---|---|---|
-| `np:1` | Lyrion's own mode decides: playing → pause, paused → resume, stopped → play | playing or starting → pause, else play | paused → play, else pause. While no station plays it is kept, and toggles the next station as it starts (it starts paused) |
+| `np:1` | Lyrion's own mode decides: playing → pause, paused → resume, stopped → play | playing or starting → pause, else play | paused → play, else pause. While no station plays: 20.33 and older keep it, and it toggles the next station as it starts (it starts paused); 20.34 on drop it (`"no station on"`) |
+| `np:6` | playing: nothing; paused: resume; stopped: play | playing or starting: nothing; else play | paused: play; else nothing; no station on: dropped (20.34 on) |
+| `np:7` | pause (already paused or stopped: nothing changes) | playing or starting: pause; else nothing | playing: pause; else nothing; no station on: dropped (20.34 on) |
 | `np:2` | the next track of Lyrion's playlist | the next track the app has given, else the track is ended early so the app sends its next; with the preamp's queue playing, the next in it | the next station (raises `r`) |
 | `np:3` | the previous track | **the track again from its start** (with the queue playing: the previous in it) | the previous station (raises `r`) |
 | `np:5` | Lyrion stops (its playlist stays) | the stream stops, the track stays | the station stops |
-| `seek` | Lyrion restarts the stream there | the stream is opened again there (not for M4A and Ogg, not when the length is unknown) | taken (200), does nothing: live |
+| `seek` | Lyrion restarts the stream there | the stream is opened again there (not for M4A and Ogg, not when the length is unknown) | does nothing: live (20.34 on, `"ok":0,"why":"a live stream"`) |
 
-**Play and pause are one toggle.** There are no plain play and pause keys. Lyrion's toggle follows Lyrion's mode as
-the player last read it (every 2 s while playing), the others the player's own state. So the integration sends
+**Play and pause up to 20.27 are one toggle.** 20.17 to 20.27 have no plain play and pause keys; 20.28 to 20.33 have
+them but do not say so; from 20.34 `src.p.pp` says so. Lyrion's toggle follows Lyrion's mode as the player last
+read it (every 2 s while playing), the others the player's own state. So where `pp` is absent the integration sends
 `np:1` for **play only when the player is `Paused`, or `Idle` with Lyrion or UPnP**, and for **pause only when it is
 `Playing` or `Buffering`**; otherwise it sends nothing (play on an idle radio would pause the next station). Before it decides, it reads `/dsp/np` again if the last status it has
-shows an `nr` newer than the player part it holds, and, while it polls (no push), it reads the status first. Plain
-keys are asked of the firmware.
+shows an `nr` newer than the player part it holds, and, while it polls (no push), it reads the status first.
 
-**Lyrion with no server.** A command for Lyrion (`np`, `seek`) while no server is connected is kept by the player
-and sent when a server connects, possibly much later; the radio keeps an `np:1` sent with no station playing
-(above). The integration does not send play with the player in `Off` or `Searching`, nor to an idle radio. (Asked
-of the firmware: drop such a command instead.)
+**Lyrion with no server.** Up to 20.33 a command for Lyrion (`np`, `seek`) while no server is connected is kept by
+the player and sent when a server connects, possibly much later; the radio keeps an `np:1` sent with no station
+playing (above). **From 20.34 such a command is dropped,** and the answer says so (`"ok":0` with `"why":"no Lyrion
+server"` or `"no station on"`); a command taken just before the server or the station went is cleared too, so it
+cannot act later. UPnP never drops one: the renderer acts on the track it holds. Where `pp` is absent the integration
+does not send play with the player in `Off` or `Searching`, nor to an idle radio.
 
 ### By the device's state
 
 | State | `/dsp/np`, `src.p` in the state | `np`, `seek`, `src` |
 |---|---|---|
 | Awake | As above | As above |
-| Standby (`sb` 1) | As above: standby switches the DAC and the supplies off; the player is not stopped and may go on playing into the switched-off output | Taken, as every command in standby |
-| Shut down (`sd` 1) | As above, with the player's output held (no I2S) | **409** `{"err":"shutdown"}`, as every command but `shutdown:0` |
+| Standby (`sb` 1) | As above: standby switches the DAC and the supplies off; the player is not stopped and may go on playing into the switched-off output. `src.u` stays (the USB device stays attached and throws away what it is sent) | Taken, as every command in standby; `src:3` too |
+| Shut down (`sd` 1) | As above, with the player's output held (no I2S). `src.u` stays, with `c` 0: the USB device has left the computer | **409** `{"err":"shutdown"}`, as every command but `shutdown:0` |
 | The player not started (just after a start, or no licence key) | No `p` (no key: no `src`, `/dsp/np` `"src":null`) | 400 |
 | Nothing loaded (`st` `Idle` or `Searching`, `c` empty) | `st` and empty texts (`Idle` may keep the last track's) | Taken; see "Lyrion with no server" |
 | Radio playing | `c` `radio`, `d` 0, title and artist as the station sends them, no cover | `np:2` / `np:3` step stations; `seek` does nothing |
