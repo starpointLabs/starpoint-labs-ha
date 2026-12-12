@@ -6,7 +6,23 @@ added to this same integration.
 
 Tested with Home Assistant 2026.2.3 and 2026.10.4.
 
-## What's new in 0.4.0
+## What's new in 0.4.1
+
+- **USB as a source,** for a DSP Preamp whose firmware has USB audio (20.37 or later): the Source select and the
+  Network Player's source list offer **S/PDIF, Network and USB**. Choosing USB works with no computer attached and
+  in standby, as on the front panel; it changes what plays through your loudspeakers. With older firmware the list
+  stays S/PDIF and Network.
+- **USB Input Sample Rate**, a sensor beside SPDIF Input Sample Rate: "96 kHz · 24-bit", "Not streaming", "No
+  computer". The preamp does not announce changes of its USB input, so this shows what the preamp reported at its
+  last change of anything else (a setting, the player, the rate it measures while USB plays), or after your last
+  command. A new entity: reload the integration after updating the preamp's firmware to get it.
+- **Play and pause do only what they say** with firmware 20.34 or later, which has separate play and pause
+  commands: each is sent at once, from any state. Older firmware keeps the guarded play/pause of 0.4.0.
+- **A sharper cover** from Lyrion: 300 px, asked of Lyrion, which scales it (was 150 px). Covers from a UPnP
+  server come as the server gives them; the radio has none.
+- Nothing else changes: the entities of 0.4.0 keep their names and entity IDs.
+
+## New in 0.4.0
 
 - **The network player and the source,** for a DSP Preamp with firmware 20.17 or later (the firmware with Lyrion,
   internet radio and a UPnP renderer). Two new entities:
@@ -110,8 +126,9 @@ device in Home Assistant is kept.
 | Output Group Mode Name | Sensor (text) | The active mode's name, "None" when no mode is active |
 | Output Group 1 to 4 Name | Sensor (text, diagnostic) | Set the names on the preamp's page |
 | SPDIF Locked | Binary sensor | The S/PDIF input is locked to a signal |
-| Source | Select, S/PDIF or Network | Firmware 20.17 and later. What the preamp plays: the S/PDIF input or its network player |
-| Network Player | Media player | Firmware 20.17 and later. Off in standby or shut down; else playing, paused, buffering or idle, with title, artist, album, length, position and cover (Home Assistant fetches the cover itself from your music server and shows it through its own image proxy). The attribute **Controlled by** says who plays: Lyrion, UPnP or Internet radio. Play, pause, stop, next, previous, seek (not on the radio) and the source. Play is sent only when the player is paused or idle, pause only when it plays: the preamp has one play/pause command, so this keeps play from ever pausing. No volume, mute, on or off |
+| Source | Select, S/PDIF, Network or USB | Firmware 20.17 and later. What the preamp plays: the S/PDIF input, its network player, or (firmware 20.37 and later, which has USB audio) the computer on its USB port. USB can be chosen with no computer attached and in standby, as on the front panel |
+| USB Input Sample Rate | Sensor (text) | Firmware 20.37 and later. As the front panel words it: "96 kHz · 24-bit", "Not streaming", "No computer". As of the preamp's last change of anything else, or your last command: the preamp does not announce changes of its USB input on their own |
+| Network Player | Media player | Firmware 20.17 and later. Off in standby or shut down; else playing, paused, buffering or idle, with title, artist, album, length, position and cover (Home Assistant fetches the cover itself from your music server and shows it through its own image proxy; from Lyrion at 300 px). The attribute **Controlled by** says who plays: Lyrion, UPnP or Internet radio. Play, pause, stop, next, previous, seek (not on the radio) and the source, from the same list as the Source select. Play never pauses and pause never plays: with firmware 20.34 and later each is the preamp's own command; with older firmware, which has one play/pause command, play is sent only when the player is paused or idle and pause only when it plays. No volume, mute, on or off. While USB or S/PDIF plays it shows the network player as it was left |
 
 **What the entities show** is always what the preamp reports, read back after every command, never what was
 asked for. Changes made on the preamp's page, its front panel or its remote appear at once with firmware 20.08
