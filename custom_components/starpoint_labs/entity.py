@@ -3,12 +3,14 @@
 At each set-up of an entry the device's first status and state decide which functions it gets: those whose
 values its replies carry; a numbered function once per item listed, a select with listed options only when the
 list has items, one with fixed options only when its model gives some. Nothing appears or disappears until the entry
-is set up again.
+is set up again, but for the options of a select that the device offers by what it reports (a source it has): those
+follow each reply.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -35,6 +37,8 @@ from .const import DOMAIN, MANUFACTURER
 from .coordinator import DeviceData, StarpointConfigEntry, StarpointCoordinator
 from .device import BUFFERING, IDLE, PAUSED, PLAYING, SEARCHING, Command, PlayerInfo
 from .functions import BINARY_SENSOR, MEDIA_PLAYER, NUMBER, SELECT, SENSOR, SWITCH, Function
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def device_info(coordinator: StarpointCoordinator) -> DeviceInfo:
@@ -138,24 +142,55 @@ class FunctionSwitch(FunctionEntity, SwitchEntity):
         await self.send(False, self._settled(False))
 
 
+def offered_options(data: DeviceData, function_id: str, options: Sequence[str]) -> list[str]:
+    """A select's options the device offers now: all, unless its reply offers only some (a source it has)."""
+    offered = data.offered.get(function_id)
+    return [o for i, o in enumerate(options) if offered is None or i in offered]
+
+
+def option_in(data: DeviceData, function_id: str, options: Sequence[str], i: Any) -> tuple[str | None, bool]:
+    """The option at index ``i`` if the device offers it now, and whether ``i`` is an option it does not offer."""
+    if not isinstance(i, int) or not 0 <= i < len(options):
+        return None, False
+    offered = data.offered.get(function_id)
+    if offered is not None and i not in offered:
+        return None, True
+    return options[i], False
+
+
 class FunctionSelect(FunctionEntity, SelectEntity):
-    """A select whose value is an option's index: fixed options, or as many as the device lists."""
+    """A select whose value is an option's index: fixed options (of which the device may offer only some, by what it
+    reports), or as many as the device lists."""
 
     def __init__(self, coordinator: StarpointCoordinator, function: Function, n: int | None = None) -> None:
         super().__init__(coordinator, function, n)
         if function.listed_option is not None:
             count = coordinator.data.options.get(function.id, 0)
-            self._attr_options = [function.listed_option.format(n=i) for i in range(1, count + 1)]
+            self._all_options = [function.listed_option.format(n=i) for i in range(1, count + 1)]
         else:
-            self._attr_options = list(function.options)
+            self._all_options = list(function.options)
+        self._not_offered_logged = False
+
+    @property
+    def options(self) -> list[str]:
+        return offered_options(self.coordinator.data, self.function.id, self._all_options)
 
     @property
     def current_option(self) -> str | None:
-        i = self.value
-        return self._attr_options[i] if isinstance(i, int) and 0 <= i < len(self._attr_options) else None
+        option, not_offered = option_in(self.coordinator.data, self.function.id, self._all_options, self.value)
+        if not_offered and not self._not_offered_logged:
+            # The device reports an option it does not offer (USB chosen on a firmware whose state has no USB
+            # part): shown as unknown. Logged once.
+            self._not_offered_logged = True
+            _LOGGER.warning(
+                "%s: the device reports %r, which it does not offer now; shown as unknown",
+                self.entity_id,
+                self._all_options[self.value],
+            )
+        return option
 
     async def async_select_option(self, option: str) -> None:
-        await self.send(self._attr_options.index(option))
+        await self.send(self._all_options.index(option))
 
 
 class FunctionSensor(FunctionEntity, SensorEntity):
@@ -211,11 +246,10 @@ class FunctionMediaPlayer(FunctionEntity, MediaPlayerEntity):
 
     def __init__(self, coordinator: StarpointCoordinator, function: Function, n: int | None = None) -> None:
         super().__init__(coordinator, function, n)
-        # The source, when the device has the function: its options are the player's source list
+        # The source, when the device has the function: its options (those the device offers) are the source list
         source = coordinator.model.shown.get("source")
         has_source = source is not None and source.options and "source" in coordinator.data.values
         self._source: Function | None = source if has_source else None
-        self._attr_source_list = list(source.options) if self._source is not None and source is not None else None
         self._seen: PlayerInfo | None = None  # the last player's part taken in
         self._position: tuple[float, datetime] | None = None
         self._take(self.player)
@@ -307,12 +341,17 @@ class FunctionMediaPlayer(FunctionEntity, MediaPlayerEntity):
         return p.cover if p is not None else None
 
     @property
-    def source(self) -> str | None:
-        if self._source is None or self._attr_source_list is None:
+    def source_list(self) -> list[str] | None:
+        if self._source is None:
             return None
-        i = self.coordinator.data.values.get("source")
-        options = self._attr_source_list
-        return options[i] if isinstance(i, int) and 0 <= i < len(options) else None
+        return offered_options(self.coordinator.data, self._source.id, self._source.options)
+
+    @property
+    def source(self) -> str | None:
+        if self._source is None:
+            return None
+        data = self.coordinator.data
+        return option_in(data, self._source.id, self._source.options, data.values.get(self._source.id))[0]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -348,9 +387,9 @@ class FunctionMediaPlayer(FunctionEntity, MediaPlayerEntity):
         await self._action("seek", float(position))
 
     async def async_select_source(self, source: str) -> None:
-        if self._source is None or self._attr_source_list is None or source not in self._attr_source_list:
+        if self._source is None or source not in (self.source_list or ()):
             raise ValueError(f"no source {source!r}")
-        await self.coordinator.async_command(Command(self._source.id, self._attr_source_list.index(source)))
+        await self.coordinator.async_command(Command(self._source.id, self._source.options.index(source)))
 
 
 _CLASSES: dict[str, tuple[Platform, type[FunctionEntity]]] = {

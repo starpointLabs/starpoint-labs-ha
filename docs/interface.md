@@ -57,9 +57,9 @@ Not offered, as decided: DSP Reset, Reload DSP Program, DSP I2C Polling.
 
 ### The functions behind them
 
-The integration knows fourteen **functions**, each defined once with no product in it
+The integration knows fifteen **functions**, each defined once with no product in it
 (`custom_components/starpoint_labs/functions.py`); the 21 entities are the first twelve as the DSP Preamp shows
-them, and `source` and `player` (0.4.0) are the two of section 10.
+them, and `source`, `player` (0.4.0) and `usb_format` (0.4.1) are the three of section 10.
 A function's defaults (keys, command, range, step, unit, icon, category) are the DSP Preamp's, from the table
 above; only the default shown names are generic. The DSP Preamp's registry entry changes nothing but the names.
 
@@ -77,14 +77,17 @@ above; only the default shown names are generic. The DSP Preamp's registry entry
 | `mode_name` | sensor | Mode Name | Output Group Mode Name | state `md.n[md.a]`, `None` when none | none | `_mode_name` |
 | `input_signal` | binary sensor | Input Signal | SPDIF Locked | status `k` | none | `_input_signal` |
 | `input_format` | sensor | Input Format | SPDIF Input Sample Rate | status `s` | none | `_input_format` |
-| `source` | select (the model's source list) | Source | Source | state `src.s`, only with `src.p` (section 10) | `src:<0/1>` | `_source` |
+| `source` | select (the model's source list, of which the device may offer only some) | Source | Source | state `src.s`, only with `src.p` (section 10) | `src:<0/1/3>` | `_source` |
 | `player` | media player | Player | Network Player | state `src.p`, then `/dsp/np` when `nr` moves (section 10) | `np:1`, `np:2`, `np:3`, `np:5`, `seek:<s>` | `_player` |
+| `usb_format` | sensor | USB Format | USB Input Sample Rate | state `src.u.n`, and `/dsp/np` (section 10) | none | `_usb_format` |
 
 - **Which a device gets:** a function's entity exists when the first state and status of a set-up carry its
   key; a numbered function once per item of its list (four groups on the DSP Preamp today); `mode` only when
   `md.n` lists modes; `source` only when the model gives a source list. Decided at each set-up of the entry: a
   firmware update that adds a key shows after the integration is reloaded. The DSP Preamp on 20.04 to 20.16 gets
-  exactly the 21; from 20.17 (the network player) also `source` and `player`, 23 in all.
+  exactly the 21; from 20.17 (the network player) also `source` and `player`, 23 in all; from 20.37 (USB) also
+  `usb_format`, 24. A select's options are the exception: which of them the device offers follows each reply
+  (section 10, USB).
 - **Unique IDs** (from 0.2.0, never to change): `<entry id>_<function>`, `<entry id>_<function>_<n>` for a
   numbered one. The shown names decide the entity IDs Home Assistant makes: `number.dsp_preamp_master_volume`,
   as 0.1.0 made them.
@@ -508,7 +511,7 @@ v13.40's to match.
 | `u.s` | 0, 1 | The computer streams to it |
 | `u.r` | number | The stream's rate, Hz (44100 to 192000); while nothing streams, the last one the computer set (48000 seen on 20.71) |
 | `u.p` | 0, 1 | The stream plays: USB is the source and the output is USB's |
-| `u.n` | text | The rate line, as the panel shows it: `192 kHz · 24-bit` while the computer streams, else `Not streaming`, or `No computer` |
+| `u.n` | text | The rate line, as the panel shows it: `192 kHz · 24-bit` while the computer streams, else `Not streaming`, or `No computer`. **The `usb_format` sensor** (0.4.1) |
 
 ### `nr`, the player's revision
 
@@ -623,7 +626,7 @@ attributes. `CONFIRM`: `cover_150x150_o` is the page's size; Lyrion makes any si
 - **Reads:** the state carries `src.p` whole, so a state read (when `r` changed, and after a command) needs
   nothing more. `/dsp/np` is read **only when a status the integration already gets (the wait's reply, or the 3 s
   poll) shows an `nr` other than the one of the player part it holds**, and once after `np` or `seek`. Never on a
-  timer: a track playing for a minute costs no request. Counted in the diagnostics (`player_reads`).
+  timer: a track playing for a minute costs no request. Counted in the diagnostics (`part_reads`).
 - **The media player** shows: off in standby or shut down; else playing, paused, buffering, or idle (`Idle`, `Off`,
   `Searching`); title, artist, album; the length; the position with the time it was read (Home Assistant counts on
   from there; the position is taken again only when it is off what was counted by more than 1.5 s); the cover; the
@@ -632,3 +635,23 @@ attributes. `CONFIRM`: `cover_150x150_o` is the page's size; Lyrion makes any si
   **No volume, no mute, no on and off:** they stay the Master Volume, Mute, Standby and Shutdown entities (owner,
   2026-12-11). No browsing, no play-media, no stations.
 - A refused command (400, 409) raises an error and changes nothing shown.
+
+### What 0.4.1 adds
+
+- **USB, the source's third option,** only where the state reports the USB part `src.u` (20.37 on). The DSP
+  Preamp's source list is data (`models.py`: S/PDIF, Network, USB); the protocol's key for the source gives the
+  device's value of each option (0, 1, 3) and the one offered only with a key in the reply (3, with `src.u`). So
+  the Source select's options and the media player's source list are S/PDIF and Network on 20.17 to 20.36 and on a
+  device whose USB part is not there yet, and S/PDIF, Network and USB from the first reply that has it: without a
+  reload, as each state and `/dsp/np` read is taken in. Choosing USB sends `src:3`, whatever USB is doing; what
+  the firmware refuses (409 when shut down, 400 without the licence key) is Home Assistant's error for that call,
+  with the firmware's reason. A state that says 3 on a device that offers no USB shows unknown, as 0.4.0 showed it,
+  with one line in the log.
+- **USB's rate line, shown as S/PDIF's is:** 0.4.0 shows S/PDIF's rate line as a sensor (SPDIF Input Sample Rate,
+  from the status) and nothing more of S/PDIF on the source or the media player; so USB's (`src.u.n`) is a sensor,
+  USB Input Sample Rate, for a device whose first state has the USB part. **It is as fresh as the last state or
+  `/dsp/np` read:** a change of the USB part moves neither `r` nor `nr` (above), so the integration reads nothing
+  for it, and no timer reads it. It follows at the next change of anything else (a setting, the player, the rate
+  the DSP measures while USB plays), and at once after any command.
+- **The media player while USB is the source** is as it is while S/PDIF is: the network player, with what it last
+  played (choosing USB stops it, so it is idle). Its source list gains USB where the select does.

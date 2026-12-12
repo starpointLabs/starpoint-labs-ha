@@ -35,7 +35,9 @@ class Function:
     step: float | None = None
     unit: str | None = None
     slider: bool = False
-    options: tuple[str, ...] = ()  # a select's fixed options; its value is the index. None given: no entity
+    # A select's fixed options; its value is the index. None given: no entity. The device may offer only some of
+    # them, by what its reply reports (the protocol's ``offered``): the others are left out while it does not.
+    options: tuple[str, ...] = ()
     listed_option: str | None = None  # a select whose options the device lists: how each is shown ({n} from 1)
     category: str | None = None  # "diagnostic" or "config"; None for a primary entity
     empty: str | None = None  # a sensor's text when the device has no value for it
@@ -60,6 +62,7 @@ FUNCTIONS: dict[str, Function] = {
         Function("mode_name", SENSOR, "mode_name", empty="None"),  # the active mode's name
         Function("input_signal", BINARY_SENSOR, "input_signal"),  # the input is locked to a signal
         Function("input_format", SENSOR, "input_format"),  # the input's rate and format, as the device words it
+        Function("usb_format", SENSOR, "usb_format"),  # the USB input's rate and format, as the device words it
         # The input or source that plays (set down as `source` on 2026-12-09). Its options are the model's list.
         Function("source", SELECT, "source"),
         # The device's media player: what plays and its transport (PLAYER_ACTIONS); shows its source as well.

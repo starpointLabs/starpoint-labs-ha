@@ -273,10 +273,10 @@ def test_no_shipped_entity_class_belongs_to_a_product() -> None:
 def test_the_dsp_preamp_entry_is_names_only() -> None:
     m = models.MODELS["dsp-preamp"]
     assert (m.display_name, m.protocol.name) == ("DSP Preamp", "dsp-http")
-    # Its v13.40 names, and (0.4.0) the source list of firmware 20.17 on: names only, no range or key of its own
+    # Its v13.40 names, and the source list of firmware 20.17 on (0.4.0; USB, 0.4.1): names only, no range or key
     changes = {fid: change for fid, change in m.functions.items() if fid != "source"}
     assert changes and all(set(change) == {"name"} for change in changes.values())
-    assert m.functions["source"] == {"options": ("S/PDIF", "Network")}
+    assert m.functions["source"] == {"options": ("S/PDIF", "Network", "USB")}
     assert m.protocol.keys == DspHttp().keys  # the defaults are the DSP Preamp's keys
 
 

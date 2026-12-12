@@ -15,7 +15,7 @@ import contextlib
 import logging
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -72,16 +72,22 @@ class DeviceData:
     values: Mapping[str, Any]  # function -> its value (a tuple for a numbered function)
     options: Mapping[str, int]  # a select whose options the device lists: how many
     part: DeviceReading | None = None  # the part's own reply, newer than the state; None: the state's part holds
+    # A select whose options depend on the reply: the options offered now (index from 0); not in it: all
+    offered: Mapping[str, frozenset[int]] = field(default_factory=dict)
 
     @classmethod
     def of(cls, state: DeviceReading, status: DeviceReading, part: DeviceReading | None = None) -> DeviceData:
         """Raises DeviceBadReplyError when a value is not what its function holds."""
         raws: dict[str, Any] = dict(state.values)
+        offered: dict[str, frozenset[int]] = dict(state.offered)
         if part is not None:
             for fid in part.part:
                 raws.pop(fid, None)  # the part's reply speaks for these: one it lacks is gone
+                offered.pop(fid, None)
             raws.update(part.values)
+            offered.update(part.offered)
         raws.update(status.values)
+        offered.update(status.offered)
         values: dict[str, Any] = {}
         for fid, raw in raws.items():
             try:
@@ -89,7 +95,12 @@ class DeviceData:
             except (TypeError, ValueError) as err:
                 raise DeviceBadReplyError(f"{fid}: {err}") from err
         return cls(
-            state=state, status=status, values=values, options={**state.options, **status.options}, part=part
+            state=state,
+            status=status,
+            values=values,
+            options={**state.options, **status.options},
+            part=part,
+            offered=offered,
         )
 
     @property

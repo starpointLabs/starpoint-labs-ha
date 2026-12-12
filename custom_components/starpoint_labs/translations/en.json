@@ -86,6 +86,12 @@
       },
       "spdif_input_sample_rate": {
         "name": "SPDIF Input Sample Rate"
+      },
+      "usb_format": {
+        "name": "USB Format"
+      },
+      "usb_input_sample_rate": {
+        "name": "USB Input Sample Rate"
       }
     },
     "switch": {

@@ -128,6 +128,9 @@ class DeviceReading:
     revision: int  # changes whenever the state does: only equality means anything
     values: Mapping[str, Any]  # function -> its value as the device sent it; a list for a numbered function
     options: Mapping[str, int] = field(default_factory=dict)  # a select whose options the device lists: how many
+    # A select with fixed options of which the device offers some only when it reports what they need (a source
+    # the firmware has): the options it offers in this reply, by index from 0. A select not in it offers them all.
+    offered: Mapping[str, frozenset[int]] = field(default_factory=dict)
     firmware: str = ""  # the state's only
     device_id: str = ""  # empty while the device has none
     model: str | None = None  # as reported, from DSP Preamp firmware 20.06

@@ -96,6 +96,9 @@ class Key:
     ``command``: a format with ``{value}`` (a switch's 0 or 1, a number, a select's index from 0), ``{option}``
     (a select's option from 1) and ``{n}`` (a numbered function's item from 1); None for a reading.
     ``options``: a list beside it whose length is a select's number of options.
+    ``values``: a select with fixed options: the device's value for each option, in the options' order (the model
+    gives the options); None: the option's index is the device's value. ``offered_with``: a device value of
+    ``values`` that is offered only when this path is in the same reply (the source the firmware has).
     ``names``: a list the value indexes; the function's value is the item (None when the index is not in it).
     ``requires``: a path that must be in the same reply for the function to have a value.
     ``part``: also in the part's own reply (``/dsp/np``), which is read when its revision ``nr`` moves.
@@ -107,6 +110,8 @@ class Key:
     status: bool = False
     command: str | None = None
     options: str | None = None
+    values: tuple[int, ...] | None = None
+    offered_with: Mapping[int, str] | None = None
     names: str | None = None
     requires: str | None = None
     part: bool = False
@@ -129,8 +134,14 @@ DEFAULT_KEYS: dict[str, Key] = {
     "input_signal": Key("k", status=True),
     "input_format": Key("s", status=True),
     # 20.17 on (docs/interface.md, section 10). The source only with the player: 20.16 and older report src.s with
-    # no player behind "Network". np:1 is the firmware's play/pause toggle: there are no plain play and pause keys.
-    "source": Key("src.s", command="src:{value}", requires="src.p", part=True),
+    # no player behind "Network". The sources by src.s: 0, 1, and 3 (USB, 20.37 on) only where the state reports the
+    # USB part src.u. 2 is the firmware's step, never a source. np:1 is the firmware's play/pause toggle.
+    "source": Key(
+        "src.s", command="src:{value}", requires="src.p", part=True, values=(0, 1, 3), offered_with={3: "src.u"}
+    ),
+    # 20.37 on: the USB input's rate line, as S/PDIF's (input_format) is shown. In the state and /dsp/np only: it
+    # moves neither r nor nr (docs/interface.md, section 10), so it is as fresh as the last state or part read.
+    "usb_format": Key("src.u.n", part=True),
     "player": Key(
         "src.p",
         part=True,
@@ -358,6 +369,7 @@ class DspHttpDevice(_Http):
     def _reading(self, raw: dict[str, Any], status: bool, part: bool = False) -> DeviceReading:
         values: dict[str, Any] = {}
         options: dict[str, int] = {}
+        offered: dict[str, frozenset[int]] = {}
         for function, key in self._keys.items():
             if (not key.part) if part else key.status != status:
                 continue
@@ -374,6 +386,16 @@ class DspHttpDevice(_Http):
                 if not isinstance(listed, list) or not listed:
                     continue
                 options[function] = len(listed)
+            if key.values is not None:
+                # The device's value as the option's index; a value that is no option: none (unknown)
+                ok = isinstance(value, int) and not isinstance(value, bool) and value in key.values
+                value = key.values.index(value) if ok else None
+                if key.offered_with:
+                    offered[function] = frozenset(
+                        i
+                        for i, v in enumerate(key.values)
+                        if v not in key.offered_with or _at(raw, key.offered_with[v]) is not _MISSING
+                    )
             if key.names is not None:
                 names = _at(raw, key.names)
                 if not isinstance(names, list):
@@ -385,7 +407,9 @@ class DspHttpDevice(_Http):
             nr = _part_revision(raw)
             if nr is None:
                 raise DeviceBadReplyError(f"{self.host}: the player's reply has no revision")
-            return DeviceReading(revision=-1, values=values, part_revision=nr, part=self.part_functions, raw=raw)
+            return DeviceReading(
+                revision=-1, values=values, offered=offered, part_revision=nr, part=self.part_functions, raw=raw
+            )
         try:
             revision = int(raw["r"])
         except (KeyError, TypeError, ValueError) as err:
@@ -394,6 +418,7 @@ class DspHttpDevice(_Http):
             revision=revision,
             values=values,
             options=options,
+            offered=offered,
             token=_token(raw),
             part_revision=_part_revision(raw),
             raw=raw,
@@ -422,6 +447,7 @@ class DspHttpDevice(_Http):
             revision=reading.revision,
             values=reading.values,
             options=reading.options,
+            offered=reading.offered,
             firmware=str(raw["fr"]),
             device_id=str(raw.get("id", "")),
             model=model,
@@ -462,6 +488,10 @@ class DspHttpDevice(_Http):
             raise ValueError(f"{command.function}: {v!r}")
         if "{option}" in key.command and (not isinstance(v, int) or v < 0):
             raise ValueError(f"{command.function}: option {v!r}")
+        if key.values is not None:  # the option's index as the device's value
+            if not isinstance(v, int) or not 0 <= v < len(key.values):
+                raise ValueError(f"{command.function}: option {v!r}")
+            v = key.values[v]
         return key.command.format(value=v, option=int(v) + 1, n=n)
 
     async def send(self, *commands: Command) -> int:
