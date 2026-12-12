@@ -607,19 +607,23 @@ does not send play with the player in `Off` or `Searching`, nor to an idle radio
 
 ### The cover
 
-Built as the preamp's own web page builds it, from `c`, `sv`, `hp`, `cv`, `au`:
+Built as the preamp's own web page builds it, from `c`, `sv`, `hp`, `cv`, `au`, but at 300 px where the page asks
+150 (0.4.1 on; 0.4.0 asked 150):
 
 | Who has the player | Cover |
 |---|---|
-| Lyrion, `au` an `http(s)` address | `http://<sv>:<hp>/imageproxy/<au, %-encoded>/image_150x150_o` (Lyrion fetches and resizes it) |
+| Lyrion, `au` an `http(s)` address | `http://<sv>:<hp>/imageproxy/<au, %-encoded>/image_300x300_o` (Lyrion fetches and resizes it) |
 | Lyrion, `au` a path | `http://<sv>:<hp>/<au>` |
-| Lyrion, `cv` | `http://<sv>:<hp>/music/<cv, %-encoded>/cover_150x150_o` |
+| Lyrion, `cv` | `http://<sv>:<hp>/music/<cv, %-encoded>/cover_300x300_o` (Lyrion scales it) |
 | UPnP | `au` when it is an `http(s)` address |
 | Radio, or nothing of the above | none (the page looks covers up on the internet; the integration does not) |
 
 The address is on the owner's network. Home Assistant fetches the image itself and shows it through its own image
 proxy (`media_image_remotely_accessible` is false), so the address never reaches a browser or the entity's
-attributes. `CONFIRM`: `cover_150x150_o` is the page's size; Lyrion makes any size, so a larger one is possible.
+attributes. **The size is the address's:** Home Assistant asks the entity for no size (its image proxy fetches the
+address as it is and does not scale it), so the integration picks it: 300 px from Lyrion (owner, 2026-12-11).
+A Lyrion `au` that is a path on the server is fetched as it is (no size in it). A UPnP server's `albumArtURI` has
+the size the server gives, and nothing is asked of it; the radio has no cover.
 
 ### What 0.4.0 does with it
 
@@ -659,5 +663,6 @@ attributes. `CONFIRM`: `cover_150x150_o` is the page's size; Lyrion makes any si
 - **Plain play and pause** where the player's part has `pp` 1 (20.34 on): play is `np:6`, pause is `np:7`, sent at
   once with no read first; the part is read once after it, as after every player command. Elsewhere 0.4.0's
   guarded `np:1` stays (above).
+- **The cover at 300 px** from Lyrion (0.4.0: 150), the cover and the image proxy as above.
 - **The media player while USB is the source** is as it is while S/PDIF is: the network player, with what it last
   played (choosing USB stops it, so it is idle). Its source list gains USB where the select does.

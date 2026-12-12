@@ -480,7 +480,7 @@ async def test_board_1_on_firmware_20_27(client27: DspHttpDevice) -> None:
         album="Live At The Apollo",
         duration=292.9,
         position=170.2,
-        cover="http://192.0.2.145:9000/music/47a4c547/cover_150x150_o",
+        cover="http://192.0.2.145:9000/music/47a4c547/cover_300x300_o",
         seekable=True,
         play_from_idle=True,
     )
@@ -512,10 +512,10 @@ async def test_older_firmware_has_neither(client: DspHttpDevice) -> None:
 @pytest.mark.parametrize(
     ("p", "cover"),
     [
-        ({"c": "lms", "sv": "192.0.2.145", "hp": 9000, "cv": "a b", "au": ""}, "http://192.0.2.145:9000/music/a%20b/cover_150x150_o"),
+        ({"c": "lms", "sv": "192.0.2.145", "hp": 9000, "cv": "a b", "au": ""}, "http://192.0.2.145:9000/music/a%20b/cover_300x300_o"),
         (
             {"c": "lms", "sv": "192.0.2.145", "hp": 9000, "cv": "", "au": "https://example.com/x.png"},
-            "http://192.0.2.145:9000/imageproxy/https%3A%2F%2Fexample.com%2Fx.png/image_150x150_o",
+            "http://192.0.2.145:9000/imageproxy/https%3A%2F%2Fexample.com%2Fx.png/image_300x300_o",
         ),
         ({"c": "lms", "sv": "192.0.2.145", "hp": 9002, "cv": "", "au": "/plugins/x.png"}, "http://192.0.2.145:9002/plugins/x.png"),
         ({"c": "lms", "sv": "", "hp": 9000, "cv": "47a4c547", "au": ""}, None),

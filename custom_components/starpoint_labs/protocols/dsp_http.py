@@ -174,7 +174,9 @@ _PLAYER_STATES = {
     "Off": SEARCHING,
 }
 _CONTROLLERS = {"lms": LYRION, "dlna": UPNP, "radio": RADIO}
-COVER_SIZE = "150x150"  # the size the preamp's own page asks Lyrion for. CONFIRM: a larger one may suit better
+# The size asked of Lyrion, which scales the cover itself (owner, 2026-12-11: 300 px for Home Assistant's cards; the
+# preamp's own page asks 150). Only Lyrion's covers: a UPnP server's albumArtURI is taken as it is, the radio has none.
+COVER_SIZE = "300x300"
 _IPV4 = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
 
 
