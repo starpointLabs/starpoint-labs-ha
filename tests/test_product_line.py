@@ -303,6 +303,43 @@ async def test_a_preamp_with_product_and_device_id(hass: HomeAssistant, started)
     assert hass.states.get("number.dsp_preamp_master_volume") is not None  # the entity IDs stay
 
 
+class _NoDictAccess(dict):
+    """A DeviceInfo that fails on any dict-style use after it is built (deprecated from Home Assistant 2026.12)."""
+
+    def _fail(self, *args, **kwargs):
+        raise AssertionError("DeviceInfo used as a dict")
+
+    __getitem__ = __setitem__ = __delitem__ = __contains__ = get = update = setdefault = pop = _fail
+
+
+@pytest.mark.parametrize("device_id", ["020000A1B2C3", ""])
+async def test_device_info_is_built_with_keywords_only(
+    hass: HomeAssistant, started, monkeypatch: pytest.MonkeyPatch, device_id: str
+) -> None:
+    """DeviceInfo in one call with keywords, as Home Assistant's documentation gives it for 2026.2 to 2026.12 and
+    on: nothing read or set as a dict. The serial number only where the device reports an ID."""
+    from custom_components.starpoint_labs import entity
+
+    fake = await started(report_model=True, product="DSP Preamp")
+    fake.state["id"] = device_id
+    result = await _add(hass, fake.host, fake.port)
+    coordinator = result["result"].runtime_data.coordinator
+    monkeypatch.setattr(entity, "DeviceInfo", _NoDictAccess)
+    info = entity.device_info(coordinator)
+    expected = {
+        "identifiers": {(DOMAIN, result["result"].entry_id)},
+        "name": "DSP Preamp",
+        "manufacturer": "Starpoint Labs",
+        "model": "DSP Preamp",
+        "model_id": "dsp-preamp",
+        "sw_version": fake.state["fr"],
+        "configuration_url": f"http://{fake.host}:{fake.port}/",
+    }
+    if device_id:
+        expected["serial_number"] = device_id
+    assert dict(info.items()) == expected
+
+
 async def test_the_device_s_product_name_wins(hass: HomeAssistant, started) -> None:
     fake = await started(report_model=True, product="DSP Preamp Pro")
     result = await _add(hass, fake.host, fake.port)

@@ -43,10 +43,15 @@ _LOGGER = logging.getLogger(__name__)
 
 def device_info(coordinator: StarpointCoordinator) -> DeviceInfo:
     """The device as Home Assistant shows it: the product's own name when it reports one, else the registry's
-    display name, else the model as reported; the reported model as model ID; the device ID as serial number."""
+    display name, else the model as reported; the reported model as model ID; the device ID as serial number.
+
+    Built in one call with keywords, never read or set as a dict: ``DeviceInfo`` is a TypedDict up to Home Assistant
+    2026.10 and a dataclass from 2026.11, whose dict-style access is deprecated from 2026.12. The serial number only
+    when the device reports an ID (not set, rather than set to nothing, so the registry keeps what it has)."""
     data = coordinator.data
     shown = coordinator.shown_name
-    info = DeviceInfo(
+    serial = {"serial_number": data.state.device_id} if data.state.device_id else {}
+    return DeviceInfo(
         identifiers={(DOMAIN, coordinator.config_entry.entry_id)},
         name=shown,
         manufacturer=MANUFACTURER,
@@ -54,10 +59,8 @@ def device_info(coordinator: StarpointCoordinator) -> DeviceInfo:
         model_id=data.state.model or coordinator.model.name,
         sw_version=data.state.firmware,
         configuration_url=f"{coordinator.device.base_url}/",
+        **serial,
     )
-    if data.state.device_id:
-        info["serial_number"] = data.state.device_id
-    return info
 
 
 class FunctionEntity(CoordinatorEntity[StarpointCoordinator]):
