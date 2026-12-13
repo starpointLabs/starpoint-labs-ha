@@ -6,6 +6,21 @@ added to this same integration.
 
 Tested with Home Assistant 2026.2.3 and 2026.10.4.
 
+## What's new in 0.4.2
+
+- **USB Input Sample Rate follows the USB input on its own** with DSP Preamp firmware 20.76 or later, which
+  announces changes of its USB input (a computer attaching or leaving, a sound starting or stopping, a new rate):
+  the sensor shows them within about a second. It costs at most one short read a second while a computer's
+  stream changes, and nothing while it does not. A track playing on the network player meanwhile is not
+  disturbed: its position does not jump. With older firmware it stays as in 0.4.1 (below).
+- **A command the preamp cannot carry out now says why.** With firmware 20.34 or later, play, pause, stop, next,
+  previous or seek on the Network Player fails with the preamp's reason instead of seeming to work: "no Lyrion
+  server is connected", "no radio station is on", or "cannot seek in a live stream". Before, nothing happened and
+  no error was shown.
+- Ready for Home Assistant 2026.12: the integration describes its device in the way Home Assistant now asks
+  for, not in the older way 2026.12 deprecates (and 2027.12 removes).
+- Nothing else changes: the same 24 entities, with the same names and entity IDs.
+
 ## What's new in 0.4.1
 
 - **USB as a source,** for a DSP Preamp whose firmware has USB audio (20.37 or later): the Source select and the
@@ -127,8 +142,8 @@ device in Home Assistant is kept.
 | Output Group 1 to 4 Name | Sensor (text, diagnostic) | Set the names on the preamp's page |
 | SPDIF Locked | Binary sensor | The S/PDIF input is locked to a signal |
 | Source | Select, S/PDIF, Network or USB | Firmware 20.17 and later. What the preamp plays: the S/PDIF input, its network player, or (firmware 20.37 and later, which has USB audio) the computer on its USB port. USB can be chosen with no computer attached and in standby, as on the front panel |
-| USB Input Sample Rate | Sensor (text) | Firmware 20.37 and later. As the front panel words it: "96 kHz · 24-bit", "Not streaming", "No computer". As of the preamp's last change of anything else, or your last command: the preamp does not announce changes of its USB input on their own |
-| Network Player | Media player | Firmware 20.17 and later. Off in standby or shut down; else playing, paused, buffering or idle, with title, artist, album, length, position and cover (Home Assistant fetches the cover itself from your music server and shows it through its own image proxy; from Lyrion at 300 px). The attribute **Controlled by** says who plays: Lyrion, UPnP or Internet radio. Play, pause, stop, next, previous, seek (not on the radio) and the source, from the same list as the Source select. Play never pauses and pause never plays: with firmware 20.34 and later each is the preamp's own command; with older firmware, which has one play/pause command, play is sent only when the player is paused or idle and pause only when it plays. No volume, mute, on or off. While USB or S/PDIF plays it shows the network player as it was left |
+| USB Input Sample Rate | Sensor (text) | Firmware 20.37 and later. As the front panel words it: "96 kHz · 24-bit", "Not streaming", "No computer". With firmware 20.76 and later it follows the USB input within about a second. With 20.37 to 20.75, which do not announce changes of the USB input, it shows the input as of the preamp's last change of anything else, or your last command |
+| Network Player | Media player | Firmware 20.17 and later. Off in standby or shut down; else playing, paused, buffering or idle, with title, artist, album, length, position and cover (Home Assistant fetches the cover itself from your music server and shows it through its own image proxy; from Lyrion at 300 px). The attribute **Controlled by** says who plays: Lyrion, UPnP or Internet radio. Play, pause, stop, next, previous, seek (not on the radio) and the source, from the same list as the Source select. Play never pauses and pause never plays: with firmware 20.34 and later each is the preamp's own command; with older firmware, which has one play/pause command, play is sent only when the player is paused or idle and pause only when it plays. A command the preamp cannot carry out now (firmware 20.34 and later: no Lyrion server connected, no radio station on, a seek in a live stream) fails with the preamp's reason. No volume, mute, on or off. While USB or S/PDIF plays it shows the network player as it was left |
 
 **What the entities show** is always what the preamp reports, read back after every command, never what was
 asked for. Changes made on the preamp's page, its front panel or its remote appear at once with firmware 20.08
@@ -172,7 +187,8 @@ few milliseconds of the preamp's time), and reads the full state only when that 
 
 A command is followed by a read of the full state at once. **The network player** (firmware 20.17 and later) has
 a short reply of its own (about 300 bytes), read only when the preamp says the player changed (a new track, play,
-pause, a seek): a track playing for an hour costs nothing; Home Assistant counts its position on by itself. The integration has at most two connections to the
+pause, a seek, and from firmware 20.76 a change of the USB input, at most once a second): a track playing for an
+hour costs nothing; Home Assistant counts its position on by itself. The integration has at most two connections to the
 preamp at a time: the one waiting, and one for a command or a read. It reads no meters, takes nothing from a web
 page open on the preamp, and does not wake the front panel. When Home Assistant stops, or the entry is reloaded
 or deleted, it closes its waiting connection.

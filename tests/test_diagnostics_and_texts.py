@@ -67,7 +67,7 @@ def test_manifest() -> None:
     manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["domain"] == "starpoint_labs"
     assert manifest["name"] == "Starpoint Labs"
-    assert manifest["version"] == "0.4.1"
+    assert manifest["version"] == "0.4.2"
     assert manifest["config_flow"] is True
     assert manifest["iot_class"] == "local_push"  # waits on the device; polls only as the fallback
     assert manifest["documentation"] == REPO
