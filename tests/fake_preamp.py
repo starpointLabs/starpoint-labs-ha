@@ -1,11 +1,12 @@
 """A fake DSP Preamp: answers /dsp/state, /dsp/poll/<page> and /dsp/set/<commands> as firmware 20.04 does
 (the default), as 20.08 does (``firmware="20.08"``: push), as 20.27 does (``firmware="20.27"``: push and the
-network player, ``/dsp/np``, play and pause one toggle) or as 20.71 does (``firmware="20.71"``: also USB as the
+network player, ``/dsp/np``, play and pause one toggle), as 20.71 does (``firmware="20.71"``: also USB as the
 third source, the USB part ``src.u``, plain play ``np:6`` and pause ``np:7`` announced by ``src.p.pp``, and a
-transport command that cannot be carried out now dropped, with ``ok`` and ``why`` in the answer), for the keys the
-integration uses.
+transport command that cannot be carried out now dropped, with ``ok`` and ``why`` in the answer) or as 20.81 does
+(``firmware="20.81"``: also ``src.usbfs``, and a change of the USB part raising ``nr``, one a second at most), for
+the keys the integration uses.
 
-Built from the replies recorded from board 1 (tests/recorded/20.04/, 20.08/, 20.27/ and 20.71/) and from the
+Built from the replies recorded from board 1 (tests/recorded/20.04/, 20.08/, 20.27/, 20.71/ and 20.81/) and from the
 firmware's behaviour as docs/interface.md describes it (section 10 for the player and USB). It keeps state, so a
 command changes what the next state shows, and it can be slow, answer 503, send a bad reply, drop the connection (a
 restart) or stop listening.
@@ -33,7 +34,7 @@ from typing import Any
 from aiohttp import web
 
 RECORDED = Path(__file__).parent / "recorded"
-FIRMWARES = ("20.04", "20.08", "20.27", "20.71")  # the recordings there
+FIRMWARES = ("20.04", "20.08", "20.27", "20.71", "20.81")  # the recordings there
 
 MV_MIN = -80.0  # the lowest master volume
 OG_MIN, OG_MAX = -20.0, 6.0  # a group trim's range
@@ -103,7 +104,17 @@ class FakePreamp:
         newer = float(firmware) >= 20.34
         usb = float(firmware) >= 20.37
         self.has_usb = usb  # src:3 taken, src:2 steps through USB
-        self.usb_started = usb and isinstance(src, dict) and isinstance(src.get("u"), dict)  # src.u reported
+        # 20.76 on: a change of what src.u shows raises nr, one a second at most; the latest state always announced
+        # (a change inside the second after a raise is announced when the second is over, if it still stands)
+        self.usb_moves_nr = float(firmware) >= 20.76
+        self.usb_gap_s = 1.0  # the firmware's second; tests make it shorter
+        self.usb_raises = 0  # nr raised for the USB part
+        self.usb_held_back = 0  # changes made inside the second after a raise (each run counted once)
+        self._usb_shown: tuple[Any, ...] | None = None
+        self._usb_raised_at = -math.inf
+        self._usb_timer: asyncio.TimerHandle | None = None
+        self._usb_started = usb and isinstance(src, dict) and isinstance(src.get("u"), dict)  # src.u reported
+        self._usb_shown = self._usb_sig()  # the first state is in every first read: nothing to announce
         self.plain_keys = newer  # np:6 and np:7 taken
         self.drops = newer  # a command that cannot be carried out now: dropped, {"ok":0,"why":...}
         self._np_result: tuple[int, str] | None = None  # this request's np / seek: (1, "") taken, (0, why) dropped
@@ -243,8 +254,9 @@ class FakePreamp:
             return None
         out = copy.deepcopy(src)
         out.pop("u", None)
-        if self.usb_started:
-            out = {"s": out["s"], "tone": out["tone"], "n": out["n"], "u": self.usb_reply(), **out}
+        if self.usb_started:  # the firmware's order: s, tone, n, usbfs (20.72 on), u, p
+            head = {k: out.pop(k) for k in ("s", "tone", "n", "usbfs") if k in out}
+            out = {**head, "u": self.usb_reply(), **out}
         if self.has_player:
             if not self.player_started:
                 out.pop("p", None)
@@ -269,10 +281,53 @@ class FakePreamp:
             n = (f"{r // 1000} kHz" if r % 1000 == 0 else f"{r // 1000}.{r % 1000 // 100} kHz") + " \u00b7 24-bit"
         return {"c": c, "s": s, "r": u["r"], "p": 1 if s and self.state["src"]["s"] == 3 else 0, "n": n}
 
+    @property
+    def usb_started(self) -> bool:
+        """The USB device has started: ``src.u`` is reported."""
+        return self._usb_started
+
+    @usb_started.setter
+    def usb_started(self, started: bool) -> None:
+        self._usb_started = started
+        self._usb_check()
+
     def set_usb(self, **keys: Any) -> None:
         """A change of the USB device (a computer attached or gone, a stream started, stopped or at another rate):
-        ``c``, ``s``, ``r``. Moves neither ``r`` nor ``nr``, as on the preamp."""
+        ``c``, ``s``, ``r``. Never moves ``r``; ``nr`` from 20.76 (``_usb_check``), before not at all."""
         self.state["src"]["u"].update(keys)
+        self._usb_check()
+
+    def _usb_sig(self) -> tuple[Any, ...] | None:
+        """What ``src.u`` shows now (None: not reported)."""
+        if not (self._usb_started and isinstance(self.state.get("src"), dict) and "u" in self.state["src"]):
+            return None
+        return tuple(self.usb_reply().values())
+
+    def _usb_check(self) -> None:
+        """20.76 on, as the firmware's main loop does it each pass: the USB part not as last announced raises
+        ``nr``, unless a raise was less than a second ago; then it is looked at again when the second is over, and
+        raised if it still differs (a change undone inside the second raises nothing)."""
+        if not self.usb_moves_nr:
+            return
+        sig = self._usb_sig()
+        if sig == self._usb_shown:
+            return
+        now = time.monotonic()
+        wait = self._usb_raised_at + self.usb_gap_s - now
+        if wait > 0:
+            if self._usb_timer is None:
+                self.usb_held_back += 1
+                with contextlib.suppress(RuntimeError):  # no running loop (a reply built outside a test): no timer
+                    self._usb_timer = asyncio.get_running_loop().call_later(wait, self._usb_timer_due)
+            return
+        self._usb_shown = sig
+        self._usb_raised_at = now
+        self.usb_raises += 1
+        self.state["nr"] = (self.state["nr"] + 1) & 0xFFFFFFFF
+
+    def _usb_timer_due(self) -> None:
+        self._usb_timer = None
+        self._usb_check()
 
     def np_reply(self) -> dict[str, Any]:
         return {"nr": self.state["nr"], "src": self.src_reply()}
@@ -518,6 +573,7 @@ class FakePreamp:
         else:
             return False  # anything else: this fake does not know it
         self._touch()
+        self._usb_check()  # src: the stream plays or stops playing (u.p)
         return True
 
     def _mode_sync(self) -> None:
@@ -543,6 +599,10 @@ class FakePreamp:
 
     def _power(self, what: str, value: int | None) -> None:
         """The preamp's main loop carries out power on, shut down and standby."""
+        self._power_now(what, value)
+        self._usb_check()  # shut down: the device leaves the computer (u.c), and comes back
+
+    def _power_now(self, what: str, value: int | None) -> None:
         s = self.state
         if what == "shutdown" and not s["sd"]:
             s["sd"], s["sb"], s["rs"] = 1, 1, 1
@@ -771,6 +831,9 @@ class FakePreamp:
 
     async def stop(self) -> None:
         self._release.set()
+        if self._usb_timer is not None:
+            self._usb_timer.cancel()
+            self._usb_timer = None
         for t in list(self._tasks):
             t.cancel()
         if self._runner is not None:

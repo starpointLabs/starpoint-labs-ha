@@ -336,3 +336,72 @@ async def test_20_27_has_no_plain_keys(player: FakePreamp) -> None:
         assert (code, body) == (400, {"err": "bad"})
     _, np = await _get(player, "/dsp/np")
     assert "u" not in np["src"] and "pp" not in np["src"]["p"]
+
+
+# ------------------------------------------------------------------------- the USB part announced (20.76 on: 20.81)
+@pytest.fixture
+async def usb81():
+    f = FakePreamp(firmware="20.81")
+    f.usb_gap_s = 0.3  # the firmware's second, shorter
+    await f.start()
+    yield f
+    await f.stop()
+
+
+async def test_20_81_answers_as_recorded(usb81: FakePreamp) -> None:
+    _, state = await _get(usb81, "/dsp/state")
+    assert _no_tag(state) == _no_tag(load_recorded("state.json", "20.81"))
+    _, poll = await _get(usb81, "/dsp/poll/9")
+    assert _no_tag(poll) == _no_tag(load_recorded("poll_9.json", "20.81"))
+    _, np = await _get(usb81, "/dsp/np")
+    assert np == load_recorded("np.json", "20.81")
+    assert list(np["src"]) == ["s", "tone", "n", "usbfs", "u", "p"]  # the firmware's order
+    assert np["src"]["usbfs"] == 1
+    assert np["src"]["u"] == {"c": 1, "s": 1, "r": 192000, "p": 1, "n": "192 kHz · 24-bit"}
+    assert usb81.usb_raises == 0  # the first state is no change
+
+
+async def test_a_usb_change_raises_nr_and_not_r(usb81: FakePreamp) -> None:
+    r0, nr0 = usb81.state["r"], usb81.state["nr"]
+    usb81.set_usb(s=0)  # the stream stops
+    _, poll = await _get(usb81, "/dsp/poll/9")
+    assert (poll["r"], poll["nr"]) == (r0, nr0 + 1)
+    _, np = await _get(usb81, "/dsp/np")
+    assert np["nr"] == nr0 + 1 and np["src"]["u"]["n"] == "Not streaming"
+
+
+async def test_one_raise_a_second_and_the_last_state_announced(usb81: FakePreamp) -> None:
+    nr0 = usb81.state["nr"]
+    usb81.set_usb(s=0)  # raised at once
+    for rate in (44100, 48000, 96000):  # inside the second: held back, announced together when it is over
+        usb81.set_usb(s=1, r=rate)
+    assert usb81.state["nr"] == nr0 + 1
+    await asyncio.sleep(0.45)
+    assert usb81.state["nr"] == nr0 + 2 and usb81.usb_raises == 2
+    _, np = await _get(usb81, "/dsp/np")
+    assert np["src"]["u"]["n"] == "96 kHz · 24-bit"  # the latest state
+
+
+async def test_a_change_undone_inside_the_second_raises_nothing(usb81: FakePreamp) -> None:
+    usb81.set_usb(s=0)
+    nr = usb81.state["nr"]
+    usb81.set_usb(s=1)  # inside the second ...
+    usb81.set_usb(s=0)  # ... and back: the announced state is the state
+    await asyncio.sleep(0.45)
+    assert usb81.state["nr"] == nr
+
+
+async def test_power_and_source_changes_of_the_usb_part_are_announced(usb81: FakePreamp) -> None:
+    usb81.usb_gap_s = 0.0
+    nr = usb81.state["nr"]
+    await _get(usb81, "/dsp/set/src:1")  # USB no longer plays (u.p)
+    assert usb81.state["nr"] == nr + 1
+    await _get(usb81, "/dsp/set/shutdown:1")  # the device leaves the computer (u.c)
+    assert usb81.state["nr"] == nr + 2
+
+
+async def test_20_71_announces_no_usb_change(usb: FakePreamp) -> None:
+    nr = usb.state["nr"]
+    usb.set_usb(s=1, r=96000)
+    await asyncio.sleep(0.05)
+    assert usb.state["nr"] == nr and usb.usb_raises == 0

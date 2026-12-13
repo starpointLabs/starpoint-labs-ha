@@ -4,7 +4,7 @@ Run: `.venv\Scripts\python -m pytest` (about a minute).
 
 | File | Covers |
 |---|---|
-| `test_fake_preamp.py` | The fake preamp answers as a real board did (recorded replies) and as docs/interface.md says |
+| `test_fake_preamp.py` | The fake preamp answers as a real board did (recorded replies) and as docs/interface.md says, the USB part announced on 20.81 and not on 20.71 included |
 | `test_dsp_http.py` | The dsp-http protocol: identifying a device, reading each function, every command's exact request, a model's own keys, reserved IDs, errors, one request at a time, the retry; no Home Assistant in the protocol, the functions, the registry and the device interface |
 | `test_config_flow.py` | Good host, wrong host, not a device, an unknown model taken or refused ("update the integration"), an `api` too new (flow and set-up), a preamp with and without `model`, core not started, already set up, discovery (with and without TXT records), set-up retry |
 | `test_entities.py` | The DSP Preamp as 0.1.0 showed it (a fixed list: entity IDs, names, values, icons, categories, ranges, units), the unique IDs, every command, unavailable and back, refused, shut down, polling cost |
@@ -41,14 +41,17 @@ On Linux none of this is needed and the shims are never imported (`fcntl` and `r
 
 ## The fake preamp
 
-`fake_preamp.py`, built from `recorded/20.04/`, `recorded/20.08/`, `recorded/20.27/` and `recorded/20.71/` (a real
-board, read only) and `docs/interface.md`. It answers as 20.04 by default, as 20.08 (`firmware="20.08"`: `model`,
+`fake_preamp.py`, built from `recorded/20.04/`, `recorded/20.08/`, `recorded/20.27/`, `recorded/20.71/` and
+`recorded/20.81/` (a real board, read only) and `docs/interface.md`. It answers as 20.04 by default, as 20.08 (`firmware="20.08"`: `model`,
 `product`, `api`, the device ID, and the status's tag `w`), as 20.27 (`firmware="20.27"`: also the network player,
 `src.p`, `nr`, `/dsp/np`, and `src`, `np`, `seek` and the radio's station steps answered by who has the player and
 the power state; `play_track()`, `set_player()`, `player_started`, `player_delay`), or as 20.71
 (`firmware="20.71"`: also USB, `src:3` and `src:2`'s three steps, the USB part `src.u` changed by `set_usb()`
 without moving `r` or `nr`, `src.p.pp` with plain play `np:6` and pause `np:7`, and a transport command that cannot
-be carried out now dropped, the answer saying so with `ok` and `why`). It keeps state
+be carried out now dropped, the answer saying so with `ok` and `why`), or as 20.81 (`firmware="20.81"`: also
+`src.usbfs`, and a change of the USB part, by `set_usb()`, the source or the power, raising `nr` as 20.76 on does:
+one raise a second at most, `usb_gap_s`, the latest state always announced, a change undone inside the second
+raising nothing; `usb_raises` counts them). It keeps state
 (two presets, groups, modes, power), and can be slow (`delay`), answer 503 (`CORE_NOT_STARTED`), send HTML
 (`BAD_REPLY`), drop (`DROP`, `drop_next`) or hang (`HANG`) a request, carry out standby and shutdown a moment
 later (`power_delay`), go away and come back (`go_away()`, `come_back()`), and report `model` and `api` as

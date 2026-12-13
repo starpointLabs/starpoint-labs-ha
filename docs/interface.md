@@ -6,7 +6,7 @@ ESPHome firmware (v13.40), whose names and behaviour the integration keeps. The 
 (section 10) are new in 0.4.0, USB as a source and plain play and pause in 0.4.1: v13.40 had no such entities.
 
 Real replies recorded from board 1, read only, are in `tests/recorded/20.04/`, `tests/recorded/20.08/`,
-`tests/recorded/20.27/` and `tests/recorded/20.71/`.
+`tests/recorded/20.27/`, `tests/recorded/20.71/` and `tests/recorded/20.81/`.
 
 ## 0. The requests
 
