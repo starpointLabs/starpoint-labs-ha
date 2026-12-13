@@ -680,13 +680,24 @@ the size the server gives, and nothing is asked of it; the radio has no cover.
   with one line in the log.
 - **USB's rate line, shown as S/PDIF's is:** 0.4.0 shows S/PDIF's rate line as a sensor (SPDIF Input Sample Rate,
   from the status) and nothing more of S/PDIF on the source or the media player; so USB's (`src.u.n`) is a sensor,
-  USB Input Sample Rate, for a device whose first state has the USB part. **It is as fresh as the last state or
-  `/dsp/np` read:** a change of the USB part moves neither `r` nor `nr` (above), so the integration reads nothing
-  for it, and no timer reads it. It follows at the next change of anything else (a setting, the player, the rate
-  the DSP measures while USB plays), and at once after any command.
+  USB Input Sample Rate, for a device whose first state has the USB part. **On 20.37 to 20.75 it is as fresh as
+  the last state or `/dsp/np` read:** a change of the USB part moves neither `r` nor `nr` there (above), so the
+  integration reads nothing for it, and no timer reads it. It follows at the next change of anything else (a
+  setting, the player, the rate the DSP measures while USB plays), and at once after any command. From 20.76 it
+  follows within about a second (0.4.2, below).
 - **Plain play and pause** where the player's part has `pp` 1 (20.34 on): play is `np:6`, pause is `np:7`, sent at
   once with no read first; the part is read once after it, as after every player command. Elsewhere 0.4.0's
   guarded `np:1` stays (above).
 - **The cover at 300 px** from Lyrion (0.4.0: 150), the cover and the image proxy as above.
 - **The media player while USB is the source** is as it is while S/PDIF is: the network player, with what it last
   played (choosing USB stops it, so it is idle). Its source list gains USB where the select does.
+
+### What 0.4.2 does with it
+
+- **Changes of the USB part arrive** on 20.76 on, with nothing new in the integration: a change raises `nr`, the
+  held wait (or the 3 s poll) sees it, and `/dsp/np` is read once, as for any change of the player. So USB Input
+  Sample Rate, and the source's options when the USB device starts, follow within about a second; a run of quick
+  changes costs at most one read per raise, so about one a second. No timer.
+- **A track playing meanwhile is not disturbed:** a `/dsp/np` read brought on by a USB change carries the same
+  track and a position that runs on as counted, so the media player keeps its state and title, and its position
+  (taken again only when it is more than 1.5 s off what was counted) does not jump.

@@ -144,8 +144,9 @@ DEFAULT_KEYS: dict[str, Key] = {
     "source": Key(
         "src.s", command="src:{value}", requires="src.p", part=True, values=(0, 1, 3), offered_with={3: "src.u"}
     ),
-    # 20.37 on: the USB input's rate line, as S/PDIF's (input_format) is shown. In the state and /dsp/np only: it
-    # moves neither r nor nr (docs/interface.md, section 10), so it is as fresh as the last state or part read.
+    # 20.37 on: the USB input's rate line, as S/PDIF's (input_format) is shown. In the state and /dsp/np only. From
+    # 20.76 a change of the USB part raises nr (one a second at most), so /dsp/np brings it; 20.37 to 20.75 move
+    # neither r nor nr for it, so it is as fresh as the last state or part read (docs/interface.md, section 10).
     "usb_format": Key("src.u.n", part=True),
     "player": Key(
         "src.p",
