@@ -44,6 +44,7 @@ from .device import (
     Device,
     DeviceBadReplyError,
     DeviceBusyError,
+    DeviceDroppedError,
     DeviceError,
     DeviceNoPushError,
     DeviceOfflineError,
@@ -396,6 +397,15 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
                 translation_key="refused",
                 translation_placeholders={**self._names, "reason": err.reason},
             )
+        if isinstance(err, DeviceDroppedError):
+            # Taken but not carried out (a player with no server, say): the device's reason, in the user's language
+            # where the integration knows it, else in the device's own words
+            key = f"dropped_{err.why}" if err.why else "dropped" if err.reason else "dropped_no_reason"
+            return HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key=key,
+                translation_placeholders={**self._names, "reason": err.reason},
+            )
         if isinstance(err, DeviceOfflineError):
             return HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="offline", translation_placeholders=self._names
@@ -413,30 +423,15 @@ class StarpointCoordinator(DataUpdateCoordinator[DeviceData]):
     async def _command(self, command: Command, settled: Callable[[DeviceData], bool] | None) -> DeviceData | None:
         try:
             await self.device.send(command)
-        except DeviceRefusedError as err:
-            if err.shut_down:
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="shut_down", translation_placeholders=self._names
-                ) from err
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="refused",
-                translation_placeholders={**self._names, "reason": err.reason},
-            ) from err
-        except DeviceOfflineError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="offline", translation_placeholders=self._names
-            ) from err
-        except DeviceBusyError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="busy", translation_placeholders=self._names
-            ) from err
-        except DeviceBadReplyError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="bad_reply",
-                translation_placeholders={**self._names, "error": str(err)},
-            ) from err
+        except (
+            DeviceRefusedError,
+            DeviceDroppedError,
+            DeviceOfflineError,
+            DeviceBusyError,
+            DeviceBadReplyError,
+        ) as err:
+            # Refused, or taken and dropped (nothing changed on the device: nothing is read for it)
+            raise self._command_error(err) from err
         try:
             if command.action is not None:
                 return await self._read(self.data, force_part=True)  # the status; the part, or the state if r moved

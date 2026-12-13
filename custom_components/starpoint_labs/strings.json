@@ -166,6 +166,21 @@
     "refused": {
       "message": "The {name} refused the command ({reason})."
     },
+    "dropped_no_server": {
+      "message": "The {name} did not carry out the command: no Lyrion server is connected."
+    },
+    "dropped_no_station": {
+      "message": "The {name} did not carry out the command: no radio station is on."
+    },
+    "dropped_live_stream": {
+      "message": "The {name} cannot seek in a live stream."
+    },
+    "dropped": {
+      "message": "The {name} did not carry out the command ({reason})."
+    },
+    "dropped_no_reason": {
+      "message": "The {name} did not carry out the command now."
+    },
     "unsupported": {
       "message": "This device ({model}) needs a newer version of the integration: update Starpoint Labs."
     },

@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 from homeassistant.const import STATE_PAUSED, STATE_PLAYING
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.starpoint_labs.device import Command
@@ -30,13 +31,19 @@ async def test_play_and_pause_are_sent_as_they_are(
     hass: HomeAssistant, pushed71: MockConfigEntry, fake71: FakePreamp, c: str, st: str  # noqa: F811
 ) -> None:
     """From every state, for Lyrion, UPnP and the radio: play is np:6 and pause np:7, the first request each time
-    (nothing read before it), and never np:1."""
+    (nothing read before it), and never np:1. The radio with no station on drops both, and the call says so."""
     await _call(hass, "select_source", source="Network")
     fake71.set_player(c=c, st=st, t="A Track", **CONTROLLERS[c])
     await _settle(hass, fake71)
+    no_station = c == "radio" and st in ("Idle", "Searching")
     for service, command in (("media_play", "np:6"), ("media_pause", "np:7")):
         n = len(fake71.requests)
-        await _call(hass, service)
+        if no_station:
+            with pytest.raises(HomeAssistantError) as err:
+                await _call(hass, service)
+            assert err.value.translation_key == "dropped_no_station"
+        else:
+            await _call(hass, service)
         assert _after(fake71, n)[0] == f"/dsp/set/{command}", (service, c, st)
     assert not [s for s in _sets(fake71) if s.endswith("np:1")]
 

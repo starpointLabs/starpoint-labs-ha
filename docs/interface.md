@@ -665,7 +665,7 @@ the size the server gives, and nothing is asked of it; the radio has no cover.
   It does: play, pause, stop, next, previous, seek (not while the radio plays, nor with no length), select source.
   **No volume, no mute, no on and off:** they stay the Master Volume, Mute, Standby and Shutdown entities (owner,
   2026-12-11). No browsing, no play-media, no stations.
-- A refused command (400, 409) raises an error and changes nothing shown.
+- A refused command (400, 409) raises an error and changes nothing shown; from 0.4.2 a dropped one too (below).
 
 ### What 0.4.1 adds
 
@@ -701,3 +701,7 @@ the size the server gives, and nothing is asked of it; the radio has no cover.
 - **A track playing meanwhile is not disturbed:** a `/dsp/np` read brought on by a USB change carries the same
   track and a position that runs on as counted, so the media player keeps its state and title, and its position
   (taken again only when it is more than 1.5 s off what was counted) does not jump.
+- **A dropped command is shown:** where the answer to `np` or `seek` carries `"ok":0`, the call fails in Home
+  Assistant with the firmware's reason, as a translated message: no Lyrion server is connected, no radio station is
+  on, a live stream cannot be sought; a reason this version does not know is shown in the firmware's own words.
+  Nothing is read for it (nothing changed). `"ok":1`, and an answer without `ok` (before 20.34), succeed as before.

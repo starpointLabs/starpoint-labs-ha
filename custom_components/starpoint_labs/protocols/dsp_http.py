@@ -34,6 +34,9 @@ import aiohttp
 
 from ..device import (
     BUFFERING,
+    DROPPED_LIVE_STREAM,
+    DROPPED_NO_SERVER,
+    DROPPED_NO_STATION,
     IDLE,
     LYRION,
     PAUSED,
@@ -45,6 +48,7 @@ from ..device import (
     DeviceBadReplyError,
     DeviceBusyError,
     DeviceChange,
+    DeviceDroppedError,
     DeviceIdentity,
     DeviceNoPushError,
     DeviceOfflineError,
@@ -175,6 +179,13 @@ _PLAYER_STATES = {
     "Off": SEARCHING,
 }
 _CONTROLLERS = {"lms": LYRION, "dlna": UPNP, "radio": RADIO}
+# 20.34 on: why a transport command (np, seek) was dropped, "why" beside "ok":0 in the answer: every reason the
+# firmware has (docs/interface.md, section 10). Another is shown in the firmware's own words.
+_DROPPED = {
+    "no Lyrion server": DROPPED_NO_SERVER,
+    "no station on": DROPPED_NO_STATION,
+    "a live stream": DROPPED_LIVE_STREAM,
+}
 # The size asked of Lyrion, which scales the cover itself (owner, 2026-12-11: 300 px for Home Assistant's cards; the
 # preamp's own page asks 150). Only Lyrion's covers: a UPnP server's albumArtURI is taken as it is, the radio has none.
 COVER_SIZE = "300x300"
@@ -243,6 +254,7 @@ def _part_revision(raw: Mapping[str, Any]) -> int | None:
     """``nr``: the network player's revision (in the status, the state and /dsp/np)."""
     nr = raw.get("nr")
     return nr if isinstance(nr, int) and not isinstance(nr, bool) else None
+
 
 _MISSING = object()
 
@@ -512,11 +524,18 @@ class DspHttpDevice(_Http):
         return key.command.format(value=v, option=int(v) + 1, n=n)
 
     async def send(self, *commands: Command) -> int:
-        """``/dsp/set/<commands>``. Every command is checked before anything is sent."""
+        """``/dsp/set/<commands>``. Every command is checked before anything is sent. A transport command the player
+        drops (20.34 on: ``"ok":0`` and ``"why"`` in the answer, HTTP 200) raises DeviceDroppedError; ``"ok":1``, and
+        an answer without ``ok`` (older firmware, or no transport command), are a success."""
         if not commands:
             raise ValueError("no command")
         cmd = ",".join(self._command(c) for c in commands)
         raw = await self._get(f"/dsp/set/{cmd}")
+        ok = raw.get("ok")
+        if ok == 0 and not isinstance(ok, bool):
+            why = raw.get("why")
+            reason = why.strip() if isinstance(why, str) else ""
+            raise DeviceDroppedError(reason, _DROPPED.get(reason), f"{self.host}: dropped ({reason or 'no reason'})")
         try:
             return int(raw["r"])
         except (KeyError, TypeError, ValueError) as err:

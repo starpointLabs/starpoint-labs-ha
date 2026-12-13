@@ -40,6 +40,23 @@ class DeviceRefusedError(DeviceError):
         return self.reason == "shutdown"
 
 
+# Why a device did not carry out an action it took (DeviceDroppedError.why): the same for every protocol
+DROPPED_NO_SERVER = "no_server"  # the player's music server (Lyrion) is not connected
+DROPPED_NO_STATION = "no_station"  # the radio has the player, and no station is on
+DROPPED_LIVE_STREAM = "live_stream"  # a live stream has no position to seek to
+
+
+class DeviceDroppedError(DeviceError):
+    """The device answered the request but did not carry out the action, which cannot be done now; nothing is kept
+    to be done later. ``why``: one of the DROPPED_* reasons, or None for one this integration does not know;
+    ``reason``: the device's own words (may be empty)."""
+
+    def __init__(self, reason: str, why: str | None, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.why = why
+
+
 class DeviceBadReplyError(DeviceError):
     """Something answered, but not as the device should (not its format, parts missing, not a known device)."""
 
