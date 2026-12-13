@@ -1,7 +1,7 @@
 # The preamp's HTTP interface, as the integration uses it
 
-Written 2026-12-09 for integration 0.1.0, updated for 0.2.0, 0.3.0, 0.4.0 and 0.4.1. What the DSP Preamp's
-firmware does on its `/dsp/` interface (20.04 to 20.71), and what each entity was under the preamp's earlier
+Written 2026-12-09 for integration 0.1.0, updated for 0.2.0, 0.3.0, 0.4.0, 0.4.1 and 0.4.2. What the DSP Preamp's
+firmware does on its `/dsp/` interface (20.04 to 20.81), and what each entity was under the preamp's earlier
 ESPHome firmware (v13.40), whose names and behaviour the integration keeps. The source and the network player
 (section 10) are new in 0.4.0, USB as a source and plain play and pause in 0.4.1: v13.40 had no such entities.
 
@@ -456,7 +456,7 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
 ## 10. The source and the network player (firmware 20.17 on; integration 0.4.0)
 
 From firmware 20.17 the DSP Preamp has a network player: Lyrion, internet radio, a UPnP renderer. From 20.37 it is
-also a USB audio device, and USB is a third source. 20.27 and 20.71 were read on board 1 for this section; the
+also a USB audio device, and USB is a third source. 20.27, 20.71 and 20.81 were read on board 1 for this section; the
 behaviour is from the firmware's source. v13.40 had no source or media player entity, so there is nothing of
 v13.40's to match.
 
@@ -466,6 +466,8 @@ v13.40's to match.
 | 20.28 | `np:6` (play) and `np:7` (pause), which do only what they say; not yet announced in the state |
 | 20.34 | `src.p.pp`, which says `np:6` and `np:7` are there. A transport command that cannot be carried out now is dropped, and the `np` / `seek` answer says so (`ok`, `why`) |
 | 20.37 | USB: `src.s` 3, `src:3`, `src:2` stepping through three sources, the USB part `src.u` (20.35 and 20.36 have the USB device but report none of it) |
+| 20.72 | `src.usbfs`, a service setting of the USB input (below) |
+| 20.76 | **A change of the USB part raises `nr`,** at most once a second (below) |
 
 ### Where they are
 
@@ -482,6 +484,7 @@ v13.40's to match.
 | `src.s` | 0, 1, 3 | The source the DSP plays: 0 S/PDIF, 1 the network player, 3 USB (20.37 on). 2 is never reported (it is the step command, below). **The `source` select** |
 | `src.tone` | number | The test tone's rate, 0 off. −1 means no player output (20.16 and older, which have `src.s` and `n` but no player). Not used |
 | `src.n` | text | The rate of the stream the preamp sends its DSP, as the DSP measures it (`No stream`, `44.1 kHz`): the network player's, and USB's while USB is the source (both reach the DSP on the same input). Its clock runs on between streams, so it keeps the last rate (`192 kHz` with USB chosen and nothing streaming). Not used |
+| `src.usbfs` | 0, 1 | 20.72 on: a setting of the USB input, on (1) unless turned off: it removes the click Windows' USB audio makes at the start of a sound after a pause. A **service setting**: changed only on the preamp's own page with the service password (`usbfs:1` / `usbfs:0` without it: 403 `{"err":"svc"}`). Always in `src` when `src` is there, before `u`. Not used: no entity |
 | `src.u` | object | The USB audio device (20.37 on): present from the moment the device has started (just after the web server, at each start of the firmware) and from then on, in standby and when shut down too; absent on older firmware. Below |
 | `src.p` | object | The network player. **Present only while the player runs**: absent on firmware without it (20.16 and older), and absent while the player has not started. `src` as a whole is absent without the licence key (M6) and when the DSP program has no source select |
 | `p.st` | text | The player's state: `Off`, `Searching`, `Idle`, `Buffering`, `Playing`, `Paused` (the firmware's six; there is no `Stopped`). `Idle` keeps the last track's text |
@@ -519,6 +522,7 @@ v13.40's to match.
   firmware, then +1 whenever the player's part changes: its state (`st`), the server, the format, who has the
   player, the title, artist, album or cover, the length, a station's messages or website, the stream's measured
   rate (`src.n`), and a **position that jumps** (a seek, or a position more than 2.5 s off what was counted).
+  From 20.76 also a change of the USB part (below).
 - **Not raised by the position running on.** While a track plays, `nr` stays put; `e` moves without it. So a client
   that reads the player only when `nr` moves reads it once per track, per pause and per seek, and counts the
   position on itself from when it read it.
@@ -530,12 +534,24 @@ v13.40's to match.
 
 ### What a change of the USB part moves
 
-**Neither `r` nor `nr`, and the USB part is not in the status,** so a computer attaching or leaving, a stream
-starting or stopping, or its rate changing ends no held wait and shows in no poll. `src.u` is read again only with
-the state (when `r` moves) or with `/dsp/np` (when `nr` moves). One path moves `nr` all the same: while USB is the
-source, a stream at another rate changes the rate the DSP measures (`src.n`), and that raises `nr` like any other
-change of `src.n`. A stream that starts or stops at the rate already set, or anything that happens while another
-source plays, moves nothing.
+**From 20.76: `nr`, at most once a second; never `r`.** A change of what `src.u` shows (a computer attaching or
+leaving, a stream starting or stopping, its rate or bit depth, the stream starting or ceasing to play, the USB
+device starting) raises `nr` by one. Within a second of the last raise nothing more is raised; once the second is
+over, `nr` is raised once more if the USB part is then not what was last announced. So:
+
+- **The latest state is always announced:** a change is followed by a raise within about a second, and a
+  `/dsp/np` read after it shows the change. A run of quick changes costs at most one raise a second.
+- **A change undone within the second may raise nothing:** what was announced is again what the part shows.
+- **`nr` can move while a track plays, with the track and its position unchanged.** A client reads `/dsp/np` when
+  `nr` moves, as for any change of the player, and takes the track's fields as they come: `e` is the position as
+  the player counts it, which runs on undisturbed.
+- A held wait ends on it, as on any change of `nr` (the tag follows the page-9 status, which carries `nr`).
+
+**20.37 to 20.75: neither `r` nor `nr`, and the USB part is not in the status,** so a computer attaching or
+leaving, a stream starting or stopping, or its rate changing ends no held wait and shows in no poll. `src.u` is
+read again only with the state (when `r` moves) or with `/dsp/np` (when `nr` moves). One path moves `nr` all the
+same: while USB is the source, a stream at another rate changes the rate the DSP measures (`src.n`), and that
+raises `nr` like any other change of `src.n`.
 
 ### `GET /dsp/np`
 
@@ -556,8 +572,16 @@ firmware 20.16 and older. It changes nothing and sets nothing off.
 | `seek:<s>` | Jump to that position of the track, s (0 to 86400, decimals taken) | the same; 400 outside that range or when the player has not started |
 
 `np:4` and any other value: 400. From 20.34 the answer to a request with `np` or `seek` adds whether the player took
-it: `{"r":…,"ok":1}`, or `{"r":…,"ok":0,"why":"no Lyrion server"}` (also `"no station on"`, `"a live stream"`),
-still with HTTP 200 (below). With several in one request the last decides.
+it: `{"r":…,"ok":1}`, or `{"r":…,"ok":0,"why":"<reason>"}`, still with HTTP 200, and nothing is kept for later
+(below). With several in one request the last decides. The reasons, every one the firmware has:
+
+| `why` | When | For |
+|---|---|---|
+| `no Lyrion server` | Lyrion (or nobody yet) has the player and no Lyrion server is connected (or Lyrion is switched off) | `np:1`, `np:2`, `np:3`, `np:5`, `np:6`, `np:7`, `seek` |
+| `no station on` | The radio has the player and no station is on (playing or paused) | `np:1`, `np:6`, `np:7` (the radio's `np:2`, `np:3`, `np:5` are the station list's own: always `"ok":1`) |
+| `a live stream` | The radio has the player: a station cannot be sought | `seek` |
+
+UPnP never drops one (`"ok":1`). Before 20.34 the answer has neither key.
 
 **`src:3`, USB, is taken whatever USB is doing:** with no computer attached, with nothing streaming, in standby, and
 on a firmware whose USB device has not started; as on the front panel, USB is then chosen and silent. Choosing USB
