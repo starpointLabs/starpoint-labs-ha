@@ -1,12 +1,13 @@
 # The preamp's HTTP interface, as the integration uses it
 
-Written 2026-12-09 for integration 0.1.0, updated for 0.2.0, 0.3.0, 0.4.0, 0.4.1 and 0.4.2. What the DSP Preamp's
-firmware does on its `/dsp/` interface (20.04 to 20.81), and what each entity was under the preamp's earlier
+Written 2026-12-09 for integration 0.1.0, updated for 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2 and 0.4.3. What the DSP
+Preamp's firmware does on its `/dsp/` interface (20.04 to 21.07), and what each entity was under the preamp's earlier
 ESPHome firmware (v13.40), whose names and behaviour the integration keeps. The source and the network player
-(section 10) are new in 0.4.0, USB as a source and plain play and pause in 0.4.1: v13.40 had no such entities.
+(section 10) are new in 0.4.0, USB as a source and plain play and pause in 0.4.1, USB Recording in 0.4.3: v13.40
+had no such entities.
 
 Real replies recorded from board 1, read only, are in `tests/recorded/20.04/`, `tests/recorded/20.08/`,
-`tests/recorded/20.27/`, `tests/recorded/20.71/` and `tests/recorded/20.81/`.
+`tests/recorded/20.27/`, `tests/recorded/20.71/`, `tests/recorded/20.81/` and `tests/recorded/21.07/`.
 
 ## 0. The requests
 
@@ -57,9 +58,9 @@ Not offered, as decided: DSP Reset, Reload DSP Program, DSP I2C Polling.
 
 ### The functions behind them
 
-The integration knows fifteen **functions**, each defined once with no product in it
+The integration knows sixteen **functions**, each defined once with no product in it
 (`custom_components/starpoint_labs/functions.py`); the 21 entities are the first twelve as the DSP Preamp shows
-them, and `source`, `player` (0.4.0) and `usb_format` (0.4.1) are the three of section 10.
+them, and `source`, `player` (0.4.0), `usb_format` (0.4.1) and `usb_recording` (0.4.3) are the four of section 10.
 A function's defaults (keys, command, range, step, unit, icon, category) are the DSP Preamp's, from the table
 above; only the default shown names are generic. The DSP Preamp's registry entry changes nothing but the names.
 
@@ -80,14 +81,15 @@ above; only the default shown names are generic. The DSP Preamp's registry entry
 | `source` | select (the model's source list, of which the device may offer only some) | Source | Source | state `src.s`, only with `src.p` (section 10) | `src:<0/1/3>` | `_source` |
 | `player` | media player | Player | Network Player | state `src.p`, then `/dsp/np` when `nr` moves (section 10) | `np:6` and `np:7` where `src.p.pp` is 1, else `np:1`; `np:2`, `np:3`, `np:5`, `seek:<s>` | `_player` |
 | `usb_format` | sensor | USB Format | USB Input Sample Rate | state `src.u.n`, and `/dsp/np` (section 10) | none | `_usb_format` |
+| `usb_recording` | sensor with fixed states: Off, Recording, Silent; attribute Reason | USB Recording | USB Recording | state `src.u.i` (0, 1, 2) and `src.u.iw`, and `/dsp/np` (section 10) | none | `_usb_recording` |
 
 - **Which a device gets:** a function's entity exists when the first state and status of a set-up carry its
   key; a numbered function once per item of its list (four groups on the DSP Preamp today); `mode` only when
   `md.n` lists modes; `source` only when the model gives a source list. Decided at each set-up of the entry: a
   firmware update that adds a key shows after the integration is reloaded. The DSP Preamp on 20.04 to 20.16 gets
   exactly the 21; from 20.17 (the network player) also `source` and `player`, 23 in all; from 20.37 (USB) also
-  `usb_format`, 24. A select's options are the exception: which of them the device offers follows each reply
-  (section 10, USB).
+  `usb_format`, 24; from 20.82 (recording over USB) also `usb_recording`, 25. A select's options are the
+  exception: which of them the device offers follows each reply (section 10, USB).
 - **Unique IDs** (from 0.2.0, never to change): `<entry id>_<function>`, `<entry id>_<function>_<n>` for a
   numbered one. The shown names decide the entity IDs Home Assistant makes: `number.dsp_preamp_master_volume`,
   as 0.1.0 made them.
@@ -456,8 +458,9 @@ Errors: **503** `{"err":"core not started"}` (nothing is held; poll slowly and t
 ## 10. The source and the network player (firmware 20.17 on; integration 0.4.0)
 
 From firmware 20.17 the DSP Preamp has a network player: Lyrion, internet radio, a UPnP renderer. From 20.37 it is
-also a USB audio device, and USB is a third source. 20.27, 20.71 and 20.81 were read on board 1 for this section; the
-behaviour is from the firmware's source. v13.40 had no source or media player entity, so there is nothing of
+also a USB audio device, and USB is a third source; from 20.82 a computer can also record the preamp's outputs 1
+and 2 over USB. 20.27, 20.71, 20.81 and 21.07 were read on board 1 for this section; the behaviour is from the
+firmware's source. v13.40 had no source or media player entity, so there is nothing of
 v13.40's to match.
 
 | Firmware | What this section's keys and commands add |
@@ -468,6 +471,7 @@ v13.40's to match.
 | 20.37 | USB: `src.s` 3, `src:3`, `src:2` stepping through three sources, the USB part `src.u` (20.35 and 20.36 have the USB device but report none of it) |
 | 20.72 | `src.usbfs`, a service setting of the USB input (below) |
 | 20.76 | **A change of the USB part raises `nr`,** at most once a second (below) |
+| 20.82 | **Recording over USB:** `src.u.i` (what the computer records) and `src.u.iw` (why it receives silence), announced as the rest of the USB part. Nothing in `/dsp/state` or `/dsp/np` changed after it up to 21.07 |
 
 ### Where they are
 
@@ -502,19 +506,37 @@ v13.40's to match.
 | `p.v`, `p.lp` | 0, 1 | Lyrion's volume link, Lyrion sends PCM. Not used |
 | `p.pp` | 1 | 20.34 on: plain play `np:6` and plain pause `np:7` are there (they are from 20.28, but 20.28 to 20.33 do not say so). Absent before 20.34 |
 
-`src.u`, the USB audio device (20.37 on), as recorded on 20.71:
+`src.u`, the USB audio device (20.37 on), as recorded on 20.71, and on 21.07 (with `i`, 20.82 on):
 
 ```
 "u":{"c":1,"s":0,"r":48000,"p":0,"n":"Not streaming"}
+"u":{"c":1,"s":0,"r":44100,"p":0,"n":"Not streaming","i":0}
 ```
 
 | Key | Type | What it is |
 |---|---|---|
 | `u.c` | 0, 1 | A computer has the device configured (attached and set up). 0 with no computer, and while shut down (the device leaves the computer then) |
 | `u.s` | 0, 1 | The computer streams to it |
-| `u.r` | number | The stream's rate, Hz (44100 to 192000); while nothing streams, the last one the computer set (48000 seen on 20.71) |
+| `u.r` | number | The rate the computer last set, Hz (44100 to 192000), for both directions: the stream's rate while it streams; while nothing streams, the last one set (48000 seen on 20.71). From 20.82 a recording sets it too: a recording alone moves `u.r` while `u.s` stays 0 |
 | `u.p` | 0, 1 | The stream plays: USB is the source and the output is USB's |
-| `u.n` | text | The rate line, as the panel shows it: `192 kHz · 24-bit` while the computer streams, else `Not streaming`, or `No computer`. **The `usb_format` sensor** (0.4.1) |
+| `u.n` | text | The rate line, as the panel shows it: `192 kHz · 24-bit` while the computer streams, else `Not streaming`, or `No computer`. **The `usb_format` sensor** (0.4.1). A computer that only records is "Not streaming": `u.s` and `u.n` are the playback stream's |
+| `u.i` | 0, 1, 2 | 20.82 on, always in `u` (after `n`): what the computer records. **0** it does not record (and with no computer); **1** the recording carries the preamp's outputs 1 and 2 after all processing; **2** it receives exact silence, and `u.iw` says why. **The `usb_recording` sensor** (0.4.3) |
+| `u.iw` | text | 20.82 on, **only while `u.i` is 2** (after `i`): why the recording receives silence, below. Plain text in the firmware's words, not translated, no character JSON escapes |
+
+**The reasons (`u.iw`),** in the order the firmware tests them: the first that applies is shown.
+
+| Text | When |
+|---|---|
+| `a restart` | A restart is under way |
+| `full speed: 48000 Hz at most` | The USB device runs at full speed and the recording asks for more than 48 kHz (the DSP Preamp's device runs at high speed, so not seen there) |
+| `standby` | The preamp is in standby |
+| `a firmware upload` | The audio output is stopped for a firmware upload |
+| `the clocks start` | The audio clocks are not running yet, or are in their 200 ms of silence after a start |
+| `the network player plays at <N> Hz` | The network player holds the output at another rate than the recording's (`<N>` in Hz: `the network player plays at 192000 Hz`) |
+| `<holder> plays at <N> Hz` | Another source holds the output at another rate: the holder's own short name in place of "the network player". In normal use none: the only other holder at another rate is a bench source of the firmware's console (`bench`); USB playback and the recording share the computer's one rate |
+| `the clocks change to the recording's rate` | Nothing holds the output, and the clocks are being moved to the recording's rate (also while the test tone runs, which holds no output but keeps its rate) |
+
+The texts with a rate carry it, so `u.iw` changes when the rate holding the output changes (a track at another rate).
 
 ### `nr`, the player's revision
 
@@ -536,7 +558,7 @@ v13.40's to match.
 
 **From 20.76: `nr`, at most once a second; never `r`.** A change of what `src.u` shows (a computer attaching or
 leaving, a stream starting or stopping, its rate or bit depth, the stream starting or ceasing to play, the USB
-device starting) raises `nr` by one. Within a second of the last raise nothing more is raised; once the second is
+device starting; from 20.82 also `i`, or the text of `iw`) raises `nr` by one. Within a second of the last raise nothing more is raised; once the second is
 over, `nr` is raised once more if the USB part is then not what was last announced. So:
 
 - **The latest state is always announced:** a change is followed by a raise within about a second, and a
@@ -705,3 +727,16 @@ the size the server gives, and nothing is asked of it; the radio has no cover.
   Assistant with the firmware's reason, as a translated message: no Lyrion server is connected, no radio station is
   on, a live stream cannot be sought; a reason this version does not know is shown in the firmware's own words.
   Nothing is read for it (nothing changed). `"ok":1`, and an answer without `ok` (before 20.34), succeed as before.
+
+### What 0.4.3 adds
+
+- **USB Recording** (`usb_recording`), a sensor with three states, **Off, Recording, Silent**, for `u.i` 0, 1 and 2;
+  while Silent, the attribute **Reason** carries `u.iw` in the firmware's words (it is the device's own text and
+  carries a rate); no attribute in the other states. A value of `u.i` this version does not know is shown as
+  unknown, and logs nothing. The entity exists where the state at set-up carries `src.u.i` (20.82 on, decided by the
+  key, never by the firmware's number); on 20.37 to 20.81 the 24 entities are as they were.
+- **It arrives as the rest of the USB part does:** a change of `i` or `iw` raises `nr` (at most once a second, the
+  last state always announced within about a second), and `/dsp/np` is read once for it. No timer and no other
+  request. `r` is not raised, so no state is read for it.
+- **A recording does not disturb the player:** it changes only `src.u`, so the media player keeps its state, title
+  and position while a recording starts, falls silent or stops.
