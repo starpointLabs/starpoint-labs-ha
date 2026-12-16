@@ -366,7 +366,8 @@ async def test_board_1_on_firmware_20_08(session: aiohttp.ClientSession) -> None
     )
     assert (state.model, state.product, state.api, state.firmware) == ("dsp-preamp", "DSP Preamp", 1, "20.08")
     # Every function but the source, the player and USB: 20.08 reports src.s, but has no player behind "Network"
-    assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS) - {"source", "player", "usb_format"}
+    no_player = {"source", "player", "usb_format", "usb_recording"}
+    assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS) - no_player
     assert state.values["volume"] == -34.5 and status.values["input_format"] == "No signal"
 
 
@@ -469,7 +470,8 @@ async def client27(fake27: FakePreamp, session: aiohttp.ClientSession) -> DspHtt
 async def test_board_1_on_firmware_20_27(client27: DspHttpDevice) -> None:
     """The replies recorded from board 1 on 20.27 (tests/recorded/20.27): the source and the player, nr."""
     state, status = await client27.read_state(), await client27.read_status()
-    assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS) - {"usb_format"}  # no USB yet
+    no_usb = {"usb_format", "usb_recording"}  # no USB yet
+    assert set(state.values) | set(status.values) == set(dsp_http.DEFAULT_KEYS) - no_usb
     assert state.values["source"] == 1 and state.part_revision == status.part_revision == 41
     assert dict(state.offered) == {"source": frozenset({0, 1})}  # S/PDIF and Network: no USB part
     assert state.values["player"] == PlayerInfo(
@@ -486,9 +488,9 @@ async def test_board_1_on_firmware_20_27(client27: DspHttpDevice) -> None:
     )
     part = await client27.read_part()
     # The part speaks for the source, the player and the USB part (none on 20.27)
-    assert part.part_revision == 41 and part.part == frozenset({"source", "player", "usb_format"})
+    assert part.part_revision == 41 and part.part == frozenset({"source", "player", "usb_format", "usb_recording"})
     assert part.values == {"source": 1, "player": state.values["player"]}
-    assert client27.part_functions == frozenset({"source", "player", "usb_format"})
+    assert client27.part_functions == frozenset({"source", "player", "usb_format", "usb_recording"})
 
 
 async def test_the_part_without_a_player(fake27: FakePreamp, client27: DspHttpDevice) -> None:
@@ -496,7 +498,7 @@ async def test_the_part_without_a_player(fake27: FakePreamp, client27: DspHttpDe
     state = await client27.read_state()
     assert "source" not in state.values and "player" not in state.values  # src.s alone: no source either
     part = await client27.read_part()
-    assert part.values == {} and part.part == frozenset({"source", "player", "usb_format"})  # all gone
+    assert part.values == {} and part.part == frozenset({"source", "player", "usb_format", "usb_recording"})  # all gone
     fake27.edit_state = lambda out: out.pop("src")  # no licence key: no src at all
     assert "source" not in (await client27.read_state()).values
 

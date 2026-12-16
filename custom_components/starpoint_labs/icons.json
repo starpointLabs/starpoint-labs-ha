@@ -41,6 +41,9 @@
       "usb_input_sample_rate": {
         "default": "mdi:usb"
       },
+      "usb_recording": {
+        "default": "mdi:usb"
+      },
       "mode_name": {
         "default": "mdi:label-outline"
       },

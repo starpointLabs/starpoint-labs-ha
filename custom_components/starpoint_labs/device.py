@@ -144,6 +144,15 @@ class PlayerInfo:
 
 
 @dataclass(frozen=True)
+class StateInfo:
+    """A reading with fixed states (a sensor whose function lists them): which, and the device's own words for why,
+    where it gives some. Both as the protocol found them; the function says what each state means."""
+
+    state: int | None  # the index of the function's state; None: a value this version does not know
+    reason: str | None = None  # the device's text beside it (not translated: it is the device's); None: none
+
+
+@dataclass(frozen=True)
 class DeviceReading:
     """One reply, the cheap status or the full state, in functions."""
 

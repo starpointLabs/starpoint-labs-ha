@@ -49,8 +49,14 @@ def test_every_translation_key_in_code_has_a_text() -> None:
     for f in shown:
         text = strings["entity"][f.platform][f.name]["name"]
         assert ("{n}" in text) == f.numbered, f
-        # hassfest takes only lowercase state keys: a select's fixed options ("A", "B") are shown as they are
-        assert "state" not in strings["entity"][f.platform][f.name], f
+        texts = strings["entity"][f.platform][f.name]
+        if f.platform == "sensor" and f.options:
+            # a sensor's fixed states: a text for each, and one for the attribute with the device's reason
+            assert set(texts["state"]) == set(f.options), f
+            assert set(texts.get("state_attributes", {})) == ({f.reason} if f.reason else set()), f
+        else:
+            # hassfest takes only lowercase state keys: a select's fixed options ("A", "B") are shown as they are
+            assert "state" not in texts, f
     assert entity_keys == {f.name for f in shown}  # no text for a function that is not there
     code = "".join(p.read_text(encoding="utf-8") for p in COMPONENT.rglob("*.py"))
     for key in re.findall(r'translation_key="([a-z_]+)"', code):

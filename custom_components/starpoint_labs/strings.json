@@ -92,6 +92,19 @@
       },
       "usb_input_sample_rate": {
         "name": "USB Input Sample Rate"
+      },
+      "usb_recording": {
+        "name": "USB Recording",
+        "state": {
+          "off": "Off",
+          "recording": "Recording",
+          "silent": "Silent"
+        },
+        "state_attributes": {
+          "reason": {
+            "name": "Reason"
+          }
+        }
       }
     },
     "switch": {

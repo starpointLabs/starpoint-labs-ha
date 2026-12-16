@@ -23,7 +23,7 @@ from homeassistant.components.media_player import (
 )
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.components.select import SelectEntity
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import callback
@@ -35,7 +35,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, MANUFACTURER
 from .coordinator import DeviceData, StarpointConfigEntry, StarpointCoordinator
-from .device import BUFFERING, IDLE, PAUSED, PLAYING, SEARCHING, Command, PlayerInfo
+from .device import BUFFERING, IDLE, PAUSED, PLAYING, SEARCHING, Command, PlayerInfo, StateInfo
 from .functions import BINARY_SENSOR, MEDIA_PLAYER, NUMBER, SELECT, SENSOR, SWITCH, Function
 
 _LOGGER = logging.getLogger(__name__)
@@ -197,10 +197,36 @@ class FunctionSelect(FunctionEntity, SelectEntity):
 
 
 class FunctionSensor(FunctionEntity, SensorEntity):
+    """A text the device words, or one of a function's fixed states (an enum sensor, so that automations are offered
+    the states), with the device's own words for why as an attribute while it gives some."""
+
+    def __init__(self, coordinator: StarpointCoordinator, function: Function, n: int | None = None) -> None:
+        super().__init__(coordinator, function, n)
+        if function.options:
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = list(function.options)
+
+    def _state(self) -> tuple[str | None, str | None]:
+        """A sensor with fixed states: the state's key and the device's reason; (None, None) for a state this
+        version does not know (shown as unknown, with no reason)."""
+        v = self.value
+        if not isinstance(v, StateInfo) or v.state is None or not 0 <= v.state < len(self.function.options):
+            return None, None
+        return self.function.options[v.state], v.reason
+
     @property
     def native_value(self) -> str | None:
+        if self.function.options:
+            return self._state()[0]
         v = self.value
         return self.function.empty if v is None else v
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.function.reason is None:
+            return None
+        reason = self._state()[1]
+        return {self.function.reason: reason} if reason is not None else None
 
 
 class FunctionBinarySensor(FunctionEntity, BinarySensorEntity):

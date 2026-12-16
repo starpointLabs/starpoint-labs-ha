@@ -56,6 +56,7 @@ from ..device import (
     DeviceRefusedError,
     DeviceUnsupportedError,
     PlayerInfo,
+    StateInfo,
     WaitEnd,
 )
 from ..functions import PLAYER_ACTIONS, check_function_ids
@@ -105,6 +106,8 @@ class Key:
     ``values`` that is offered only when this path is in the same reply (the source the firmware has).
     ``names``: a list the value indexes; the function's value is the item (None when the index is not in it).
     ``requires``: a path that must be in the same reply for the function to have a value.
+    ``reason``: a sensor with fixed states: the path of the device's text beside it, why it is in its state (read
+    where the reply has it); the value is a ``StateInfo``, its state the index by ``values``.
     ``part``: also in the part's own reply (``/dsp/np``), which is read when its revision ``nr`` moves.
     ``player``: the value is a player's object, read as ``_player`` reads it; ``actions`` its commands, per action
     of ``functions.PLAYER_ACTIONS`` (``{value}``: the action's value). Two actions with one command are a toggle.
@@ -120,6 +123,7 @@ class Key:
     offered_with: Mapping[int, str] | None = None
     names: str | None = None
     requires: str | None = None
+    reason: str | None = None
     part: bool = False
     player: bool = False
     actions: Mapping[str, str] | None = None
@@ -152,6 +156,10 @@ DEFAULT_KEYS: dict[str, Key] = {
     # 20.76 a change of the USB part raises nr (one a second at most), so /dsp/np brings it; 20.37 to 20.75 move
     # neither r nor nr for it, so it is as fresh as the last state or part read (docs/interface.md, section 10).
     "usb_format": Key("src.u.n", part=True),
+    # 20.82 on: what the computer records over USB, src.u.i 0 (nothing), 1 (the preamp's output), 2 (exact silence),
+    # and while 2 why, src.u.iw (the firmware's words, with a rate in some). A change raises nr as the rest of the USB
+    # part does, so /dsp/np brings it. Another value (a later firmware's) is unknown (docs/interface.md, section 10).
+    "usb_recording": Key("src.u.i", part=True, values=(0, 1, 2), reason="src.u.iw"),
     "player": Key(
         "src.p",
         part=True,
@@ -427,6 +435,8 @@ class DspHttpDevice(_Http):
                     continue
                 ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value < len(names)
                 value = names[value] if ok else None
+            if key.reason is not None:
+                value = StateInfo(value, _text(_at(raw, key.reason)))
             values[function] = value
         if part:
             nr = _part_revision(raw)

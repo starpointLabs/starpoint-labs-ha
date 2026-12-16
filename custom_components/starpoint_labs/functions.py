@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .device import PlayerInfo
+from .device import PlayerInfo, StateInfo
 
 NUMBER, SWITCH, SELECT, SENSOR, BINARY_SENSOR = "number", "switch", "select", "sensor", "binary_sensor"
 MEDIA_PLAYER = "media_player"
@@ -37,11 +37,14 @@ class Function:
     slider: bool = False
     # A select's fixed options; its value is the index. None given: no entity. The device may offer only some of
     # them, by what its reply reports (the protocol's ``offered``): the others are left out while it does not.
+    # A sensor's fixed states: the keys of its texts (strings.json, ``state``); its value is a StateInfo.
     options: tuple[str, ...] = ()
     listed_option: str | None = None  # a select whose options the device lists: how each is shown ({n} from 1)
     category: str | None = None  # "diagnostic" or "config"; None for a primary entity
     empty: str | None = None  # a sensor's text when the device has no value for it
     settles: bool = False  # the device carries it out a moment later: read again until it shows
+    # A sensor with fixed states: the attribute that carries the device's own words for why, where it gives some
+    reason: str | None = None
 
 
 FUNCTIONS: dict[str, Function] = {
@@ -63,6 +66,8 @@ FUNCTIONS: dict[str, Function] = {
         Function("input_signal", BINARY_SENSOR, "input_signal"),  # the input is locked to a signal
         Function("input_format", SENSOR, "input_format"),  # the input's rate and format, as the device words it
         Function("usb_format", SENSOR, "usb_format"),  # the USB input's rate and format, as the device words it
+        # What a computer records from the device over USB: nothing, the device's output, or silence (and why)
+        Function("usb_recording", SENSOR, "usb_recording", options=("off", "recording", "silent"), reason="reason"),
         # The input or source that plays (set down as `source` on 2026-12-09). Its options are the model's list.
         Function("source", SELECT, "source"),
         # The device's media player: what plays and its transport (PLAYER_ACTIONS); shows its source as well.
@@ -148,6 +153,10 @@ def _one(f: Function, v: Any) -> Any:
         return bool(v)
     if f.platform == SELECT:
         return None if v is None else int(v)
+    if f.platform == SENSOR and f.options:
+        if not isinstance(v, StateInfo):
+            raise TypeError(f"{f.id}: not a state")
+        return v
     return None if v is None else str(v)
 
 
