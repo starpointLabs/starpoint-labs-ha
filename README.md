@@ -6,6 +6,23 @@ added to this same integration.
 
 Tested with Home Assistant 2026.2.3 and 2026.10.4.
 
+## What's new in 0.4.3
+
+- **USB Recording,** a new sensor for a DSP Preamp whose firmware lets a computer record over USB (20.82 or
+  later): what the computer records from the preamp's outputs 1 and 2.
+  - **Off:** it does not record.
+  - **Recording:** the recording carries what the preamp plays, after all its processing.
+  - **Silent:** the computer receives silence, and the attribute **Reason** says why in the preamp's own words, for
+    example "standby", "a firmware upload" or "the network player plays at 192000 Hz" (the network player holds
+    the output at another rate than the recording's).
+
+  It follows the preamp within about a second, as USB Input Sample Rate does, with no extra reads. A track playing
+  on the network player meanwhile is not disturbed.
+- With such firmware the preamp has 25 entities once Home Assistant has restarted after the update. If you update
+  the preamp's firmware to 20.82 or later afterwards, reload the integration once to get USB Recording (below).
+- Nothing else changes: the 24 entities of 0.4.2 keep their names and entity IDs, and with older firmware they
+  are all there is.
+
 ## What's new in 0.4.2
 
 - **USB Input Sample Rate follows the USB input on its own** with DSP Preamp firmware 20.76 or later, which
@@ -142,6 +159,7 @@ device in Home Assistant is kept.
 | Output Group 1 to 4 Name | Sensor (text, diagnostic) | Set the names on the preamp's page |
 | SPDIF Locked | Binary sensor | The S/PDIF input is locked to a signal |
 | Source | Select, S/PDIF, Network or USB | Firmware 20.17 and later. What the preamp plays: the S/PDIF input, its network player, or (firmware 20.37 and later, which has USB audio) the computer on its USB port. USB can be chosen with no computer attached and in standby, as on the front panel |
+| USB Recording | Sensor: Off, Recording or Silent | Firmware 20.82 and later. What a computer records from the preamp over USB: nothing (Off), the preamp's outputs 1 and 2 after all processing (Recording), or silence (Silent), with the preamp's reason in the attribute **Reason** while Silent: "standby", "a firmware upload", "a restart", "the clocks start", "the clocks change to the recording's rate", or "the network player plays at 192000 Hz" when the network player holds the output at another rate than the recording's. A computer that only records leaves USB Input Sample Rate at "Not streaming". Follows the preamp within about a second |
 | USB Input Sample Rate | Sensor (text) | Firmware 20.37 and later. As the front panel words it: "96 kHz · 24-bit", "Not streaming", "No computer". With firmware 20.76 and later it follows the USB input within about a second. With 20.37 to 20.75, which do not announce changes of the USB input, it shows the input as of the preamp's last change of anything else, or your last command |
 | Network Player | Media player | Firmware 20.17 and later. Off in standby or shut down; else playing, paused, buffering or idle, with title, artist, album, length, position and cover (Home Assistant fetches the cover itself from your music server and shows it through its own image proxy; from Lyrion at 300 px). The attribute **Controlled by** says who plays: Lyrion, UPnP or Internet radio. Play, pause, stop, next, previous, seek (not on the radio) and the source, from the same list as the Source select. Play never pauses and pause never plays: with firmware 20.34 and later each is the preamp's own command; with older firmware, which has one play/pause command, play is sent only when the player is paused or idle and pause only when it plays. A command the preamp cannot carry out now (firmware 20.34 and later: no Lyrion server connected, no radio station on, a seek in a live stream) fails with the preamp's reason. No volume, mute, on or off. While USB or S/PDIF plays it shows the network player as it was left |
 
@@ -187,8 +205,8 @@ few milliseconds of the preamp's time), and reads the full state only when that 
 
 A command is followed by a read of the full state at once. **The network player** (firmware 20.17 and later) has
 a short reply of its own (about 300 bytes), read only when the preamp says the player changed (a new track, play,
-pause, a seek, and from firmware 20.76 a change of the USB input, at most once a second): a track playing for an
-hour costs nothing; Home Assistant counts its position on by itself. The integration has at most two connections to the
+pause, a seek, and from firmware 20.76 a change of the USB input or, from 20.82, of a recording, at most once a
+second): a track playing for an hour costs nothing; Home Assistant counts its position on by itself. The integration has at most two connections to the
 preamp at a time: the one waiting, and one for a command or a read. It reads no meters, takes nothing from a web
 page open on the preamp, and does not wake the front panel. When Home Assistant stops, or the entry is reloaded
 or deleted, it closes its waiting connection.
