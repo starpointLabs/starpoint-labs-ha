@@ -405,3 +405,73 @@ async def test_20_71_announces_no_usb_change(usb: FakePreamp) -> None:
     usb.set_usb(s=1, r=96000)
     await asyncio.sleep(0.05)
     assert usb.state["nr"] == nr and usb.usb_raises == 0
+
+
+# ------------------------------------------------------------------------- recording over USB (20.82 on: 21.07)
+@pytest.fixture
+async def rec107():
+    f = FakePreamp(firmware="21.07")
+    f.usb_gap_s = 0.3  # the firmware's second, shorter
+    await f.start()
+    yield f
+    await f.stop()
+
+
+async def test_21_07_answers_as_recorded(rec107: FakePreamp) -> None:
+    _, state = await _get(rec107, "/dsp/state")
+    assert _no_tag(state) == _no_tag(load_recorded("state.json", "21.07"))
+    _, poll = await _get(rec107, "/dsp/poll/9")
+    assert _no_tag(poll) == _no_tag(load_recorded("poll_9.json", "21.07"))
+    _, np = await _get(rec107, "/dsp/np")
+    assert np == load_recorded("np.json", "21.07")
+    assert list(np["src"]["u"]) == ["c", "s", "r", "p", "n", "i"]  # the firmware's order; no iw while i is not 2
+    assert np["src"]["u"]["i"] == 0
+    assert rec107.usb_raises == 0
+
+
+PLAYER_192, PLAYER_44 = "the network player plays at 192000 Hz", "the network player plays at 44100 Hz"
+
+
+async def test_a_recording_raises_nr_and_not_r(rec107: FakePreamp) -> None:
+    """Each change of i, or of iw's text, raises nr (one a second at most); r never moves. iw only while i is 2."""
+    r0, nr0 = rec107.state["r"], rec107.state["nr"]
+    steps = [
+        ({"i": 1, "r": 48000}, {"i": 1}),
+        ({"i": 2, "iw": PLAYER_192}, {"i": 2, "iw": PLAYER_192}),
+        ({"iw": PLAYER_44}, {"i": 2, "iw": PLAYER_44}),
+        ({"i": 1}, {"i": 1}),
+        ({"i": 0}, {"i": 0}),
+    ]
+    for n, (keys, shown) in enumerate(steps, 1):
+        await asyncio.sleep(0.3)
+        rec107.set_usb(**keys)
+        _, np = await _get(rec107, "/dsp/np")
+        u = np["src"]["u"]
+        assert {k: u[k] for k in ("i", "iw") if k in u} == shown
+        assert (np["nr"], rec107.state["r"]) == (nr0 + n, r0)
+
+
+async def test_a_recording_in_standby_is_silent(rec107: FakePreamp) -> None:
+    """Standby: i 2, "standby" (announced); at the wake i 1 again. Shut down: the device leaves the computer, i 0."""
+    rec107.set_usb(i=1)
+    await asyncio.sleep(0.3)
+    nr = rec107.state["nr"]
+    code, _ = await _get(rec107, "/dsp/set/standby:1")
+    assert code == 200
+    _, np = await _get(rec107, "/dsp/np")
+    assert (np["nr"], np["src"]["u"]["i"], np["src"]["u"]["iw"]) == (nr + 1, 2, "standby")
+    await asyncio.sleep(0.3)
+    await _get(rec107, "/dsp/set/standby:0")
+    _, np = await _get(rec107, "/dsp/np")
+    assert (np["nr"], np["src"]["u"]["i"], "iw" in np["src"]["u"]) == (nr + 2, 1, False)
+    await asyncio.sleep(0.3)
+    await _get(rec107, "/dsp/set/shutdown:1")
+    _, np = await _get(rec107, "/dsp/np")
+    assert (np["src"]["u"]["c"], np["src"]["u"]["i"]) == (0, 0)
+
+
+def test_older_firmware_reports_no_recording() -> None:
+    f = FakePreamp(firmware="20.81")
+    assert "i" not in f.usb_reply()
+    with pytest.raises(ValueError):
+        f.set_usb(i=1)

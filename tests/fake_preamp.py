@@ -2,11 +2,13 @@
 (the default), as 20.08 does (``firmware="20.08"``: push), as 20.27 does (``firmware="20.27"``: push and the
 network player, ``/dsp/np``, play and pause one toggle), as 20.71 does (``firmware="20.71"``: also USB as the
 third source, the USB part ``src.u``, plain play ``np:6`` and pause ``np:7`` announced by ``src.p.pp``, and a
-transport command that cannot be carried out now dropped, with ``ok`` and ``why`` in the answer) or as 20.81 does
-(``firmware="20.81"``: also ``src.usbfs``, and a change of the USB part raising ``nr``, one a second at most), for
-the keys the integration uses.
+transport command that cannot be carried out now dropped, with ``ok`` and ``why`` in the answer), as 20.81 does
+(``firmware="20.81"``: also ``src.usbfs``, and a change of the USB part raising ``nr``, one a second at most) or as
+21.07 does (``firmware="21.07"``: also recording over USB, 20.82 on: ``src.u.i`` and ``src.u.iw``, announced as the
+rest of the USB part), for the keys the integration uses.
 
-Built from the replies recorded from board 1 (tests/recorded/20.04/, 20.08/, 20.27/, 20.71/ and 20.81/) and from the
+Built from the replies recorded from board 1 (tests/recorded/20.04/, 20.08/, 20.27/, 20.71/, 20.81/ and 21.07/) and
+from the
 firmware's behaviour as docs/interface.md describes it (section 10 for the player and USB). It keeps state, so a
 command changes what the next state shows, and it can be slow, answer 503, send a bad reply, drop the connection (a
 restart) or stop listening.
@@ -34,7 +36,10 @@ from typing import Any
 from aiohttp import web
 
 RECORDED = Path(__file__).parent / "recorded"
-FIRMWARES = ("20.04", "20.08", "20.27", "20.71", "20.81")  # the recordings there
+FIRMWARES = ("20.04", "20.08", "20.27", "20.71", "20.81", "21.07")  # the recordings there
+
+# The reasons the firmware tests before standby (it shows the first that applies)
+_BEFORE_STANDBY = ("a restart", "full speed: 48000 Hz at most")
 
 MV_MIN = -80.0  # the lowest master volume
 OG_MIN, OG_MAX = -20.0, 6.0  # a group trim's range
@@ -107,6 +112,9 @@ class FakePreamp:
         # 20.76 on: a change of what src.u shows raises nr, one a second at most; the latest state always announced
         # (a change inside the second after a raise is announced when the second is over, if it still stands)
         self.usb_moves_nr = float(firmware) >= 20.76
+        # 20.82 on: src.u.i, what the computer records (0 nothing, 1 the preamp's output, 2 exact silence), and
+        # src.u.iw, why silence, only while i is 2. Set with set_usb(i=..., iw=...); standby is derived (below)
+        self.usb_records = float(firmware) >= 20.82
         self.usb_gap_s = 1.0  # the firmware's second; tests make it shorter
         self.usb_raises = 0  # nr raised for the USB part
         self.usb_held_back = 0  # changes made inside the second after a raise (each run counted once)
@@ -268,7 +276,7 @@ class FakePreamp:
 
     def usb_reply(self) -> dict[str, Any]:
         """``src.u``: c a computer has the device configured (none while shut down), s it streams, r the rate, p it
-        plays (USB chosen), n the rate line."""
+        plays (USB chosen), n the rate line; from 20.82 i what it records and iw why silence (``_recording``)."""
         u = self.state["src"]["u"]
         c = 1 if u["c"] and not self.state["sd"] else 0
         s = 1 if c and u["s"] else 0
@@ -279,7 +287,27 @@ class FakePreamp:
         else:
             r = u["r"]
             n = (f"{r // 1000} kHz" if r % 1000 == 0 else f"{r // 1000}.{r % 1000 // 100} kHz") + " \u00b7 24-bit"
-        return {"c": c, "s": s, "r": u["r"], "p": 1 if s and self.state["src"]["s"] == 3 else 0, "n": n}
+        out = {"c": c, "s": s, "r": u["r"], "p": 1 if s and self.state["src"]["s"] == 3 else 0, "n": n}
+        if self.usb_records:
+            i, why = self._recording(c)
+            out["i"] = i
+            if why is not None:
+                out["iw"] = why
+        return out
+
+    def _recording(self, c: int) -> tuple[Any, str | None]:
+        """``i`` and ``iw`` as the firmware has them: 0 with no computer; a recording in standby (not shut down: the
+        device has left the computer then) receives silence, "standby", whatever else; else as the test set them
+        (``set_usb(i=2, iw="a firmware upload")``). A value the firmware does not have (a later one's) goes as set."""
+        u = self.state["src"]["u"]
+        i = u.get("i", 0)
+        if not c or not i:
+            return 0, None
+        if i in (1, 2) and self.state["sb"] and not (i == 2 and u.get("iw") in _BEFORE_STANDBY):
+            return 2, "standby"
+        if i == 2:
+            return 2, str(u.get("iw") or "the clocks start")
+        return i, None
 
     @property
     def usb_started(self) -> bool:
@@ -293,7 +321,12 @@ class FakePreamp:
 
     def set_usb(self, **keys: Any) -> None:
         """A change of the USB device (a computer attached or gone, a stream started, stopped or at another rate):
-        ``c``, ``s``, ``r``. Never moves ``r``; ``nr`` from 20.76 (``_usb_check``), before not at all."""
+        ``c``, ``s``, ``r``; from 20.82 a recording: ``i`` (0, 1, 2) and ``iw`` (the reason while ``i`` is 2). Never
+        moves ``r``; ``nr`` from 20.76 (``_usb_check``), before not at all."""
+        if not self.usb_records and ({"i", "iw"} & set(keys)):
+            raise ValueError("this firmware reports no recording (20.82 on)")
+        if keys.get("i", 2) != 2:
+            keys.setdefault("iw", None)  # the reason only while silent
         self.state["src"]["u"].update(keys)
         self._usb_check()
 
